@@ -97,7 +97,7 @@ def test_combined_mode_returns_not_found_when_average_is_below_threshold():
     assert decide([evidence], thresholds)[0] is Status.NOT_FOUND
 
 
-def test_combined_mode_score_is_the_average_of_both_model_support_rates():
+def test_combined_mode_score_matches_the_labels_from_the_combined_probabilities():
     from satyameter.verification.verifier import _combined_support_rates
 
     chunk = Chunk("same", "Test", "https://example.org", "Section", 0, "Evidence.")
@@ -123,10 +123,13 @@ def test_combined_mode_score_is_the_average_of_both_model_support_rates():
     assert textcnn_rate == 0.40
     assert 0.5 * deberta_rate + 0.5 * textcnn_rate == 0.665
 
+    # The headline score follows the ensemble's own claim labels. The separate
+    # component rates are shown beside it instead of being averaged into it.
     result = Verification(
-        "Question", "Answer", verdicts, 0.665, 0.0, 1.0, 0.1,
+        "Question", "Answer", verdicts, 0.93, 0.0, 1.0, 0.1,
         deberta_rate, textcnn_rate,
     )
+    assert sum(item.status is Status.SUPPORTED for item in verdicts) / len(verdicts) == 0.93
     updated = rethreshold(result, Thresholds(0.95, 0.99, 0.10))
     assert updated.deberta_support_rate == 0.0
     assert updated.textcnn_support_rate == 0.0

@@ -376,12 +376,16 @@ def cmd_doctor(args) -> int:
         checks.append(("Saved MNLI benchmark", "not present (optional)", "info"))
 
     checks.append(("DeBERTa NLI configuration", f"configured model: {s.nli_model}; weights load on first use", "ok"))
-    checks.append((
-        "Verifier selection",
-        "Guarded RAG=DeBERTa; CNN Verification=TextCNN; Unguarded=none; "
-        "Guarded RAG + CNN=50/50 DeBERTa/TextCNN probability averaging",
-        "ok",
-    ))
+    try:
+        d_weight, c_weight = s.normalized_ensemble_weights
+        checks.append((
+            "Verifier selection",
+            "Guarded RAG=DeBERTa; CNN Verification=TextCNN; Unguarded=none; "
+            f"Guarded RAG + CNN={d_weight:.0%} DeBERTa/{c_weight:.0%} TextCNN probability average",
+            "ok",
+        ))
+    except ValueError as exc:
+        checks.append(("Verifier selection", f"INVALID ensemble weights: {exc}", "error"))
     checks.append(("LLM backend", s.llm_backend, "ok"))
     if s.llm_backend == "groq":
         key_configured = bool(os.getenv("GROQ_API_KEY"))

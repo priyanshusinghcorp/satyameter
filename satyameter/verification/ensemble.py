@@ -1,20 +1,44 @@
-"""Combine DeBERTa and TextCNN scores with equal weights."""
+"""Combine DeBERTa and TextCNN NLI probabilities."""
 
 from __future__ import annotations
+
+import math
 
 from satyameter.verification.nli import NLIScores
 
 
 class EnsembleNLI:
-    def __init__(self, deberta, textcnn):
+    def __init__(
+        self,
+        deberta,
+        textcnn,
+        *,
+        deberta_weight: float = 0.5,
+        textcnn_weight: float = 0.5,
+    ):
         self.deberta = deberta
         self.textcnn = textcnn
-        self.deberta_weight = 0.5
-        self.textcnn_weight = 0.5
+
+        weights = (float(deberta_weight), float(textcnn_weight))
+        if any(not math.isfinite(weight) or weight < 0 for weight in weights):
+            raise ValueError("Ensemble weights must be finite, non-negative numbers.")
+        scale = max(weights)
+        if scale <= 0:
+            raise ValueError("At least one ensemble weight must be greater than zero.")
+
+        # Scale first so even very large but finite input values are safe to
+        # normalise. The .env values do not need to add up to exactly one.
+        scaled = (weights[0] / scale, weights[1] / scale)
+        total = sum(scaled)
+        self.deberta_weight = scaled[0] / total
+        self.textcnn_weight = scaled[1] / total
 
     @property
     def description(self) -> str:
-        return "DeBERTa + TextCNN NLI ensemble (50/50 weighted probabilities)"
+        return (
+            "DeBERTa + TextCNN NLI ensemble "
+            f"({self.deberta_weight:.0%}/{self.textcnn_weight:.0%} weighted probabilities)"
+        )
 
     def predict_with_components(self, pairs: list[tuple[str, str]]):
         if not pairs:

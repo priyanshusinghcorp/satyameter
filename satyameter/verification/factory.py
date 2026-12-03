@@ -31,13 +31,23 @@ def build_textcnn_verifier(settings, textcnn=None):
 
 
 def build_ensemble_verifier(settings, deberta=None, textcnn=None):
-    """Build the 50/50 DeBERTa + TextCNN ensemble for RAG + CNN."""
+    """Build the configurable DeBERTa + TextCNN ensemble for RAG + CNN."""
     from satyameter.verification.ensemble import EnsembleNLI
 
     cnn = build_textcnn_verifier(settings, textcnn)
     if deberta is None:
         deberta = build_deberta_verifier(settings)
-    return EnsembleNLI(deberta, cnn)
+    if hasattr(settings, "normalized_ensemble_weights"):
+        deberta_weight, textcnn_weight = settings.normalized_ensemble_weights
+    else:
+        deberta_weight = getattr(settings, "ensemble_deberta_weight", 0.5)
+        textcnn_weight = getattr(settings, "ensemble_textcnn_weight", 0.5)
+    return EnsembleNLI(
+        deberta,
+        cnn,
+        deberta_weight=deberta_weight,
+        textcnn_weight=textcnn_weight,
+    )
 
 
 def verifier_description(verifier, model_key: str) -> str:
@@ -48,6 +58,6 @@ def verifier_description(verifier, model_key: str) -> str:
     if model_key == "textcnn":
         return "TextCNN NLI (standalone)"
     if model_key == "ensemble":
-        return "DeBERTa + TextCNN NLI ensemble (50/50 weighted probabilities)"
+        return "DeBERTa + TextCNN NLI ensemble (weighted probabilities)"
     model_name = getattr(verifier, "model_name", "cross-encoder/nli-deberta-v3-base")
     return f"DeBERTa NLI (standalone: {model_name})"

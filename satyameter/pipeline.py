@@ -24,8 +24,8 @@ class Satyameter:
         s = self.settings
         self.index = index or VectorIndex.load(s.index_dir, SentenceTransformerEmbedder(s.embed_model))
         self.llm = llm or get_llm(s)
-        # Standalone modes use one model. The dedicated RAG + CNN mode calls
-        # the 50/50 DeBERTa/TextCNN probability average.
+        # Each mode selects its own verifier. The combined mode uses the
+        # configurable DeBERTa/TextCNN probability weights from Settings.
         self.deberta = nli or build_deberta_verifier(s)
         self.textcnn = textcnn or TextCNN(
             s.textcnn_checkpoint, s.textcnn_vocab, cpu_threads=s.cpu_threads
@@ -77,14 +77,19 @@ class Satyameter:
         verifier_model: str = "deberta",
         run_verification: bool = True,
     ):
-        """Return ``(answer, verification)`` for one independently selected path.
+        """Run one selected pipeline and return its answer and verification.
 
-        ``guarded`` controls whether RAG passages are provided during answer
-        generation. ``verifier_model`` selects DeBERTa, TextCNN, or the dedicated
-        50/50 DeBERTa+TextCNN probability average. Set ``run_verification=False`` for a true unguarded
-        baseline: direct generation without claim extraction, retrieval or
-        post-generation verification.
+        The unguarded baseline skips retrieval and claim verification. All other
+        modes use the verifier selected by ``verifier_model``.
         """
+        clean_question = " ".join(str(question).split())
+        if not clean_question:
+            raise ValueError("Question cannot be empty.")
+        if len(clean_question) > self.settings.max_question_chars:
+            raise ValueError(
+                f"Question is too long. Keep it under {self.settings.max_question_chars} characters."
+            )
+        question = clean_question
         answer = self.answer_rag(question, rewrite=rewrite) if guarded else self.answer_unguarded(question)
         if not run_verification:
             return answer, None

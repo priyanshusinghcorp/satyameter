@@ -20,11 +20,11 @@ FIELDS = [
     "verifier_status", "negated", "entailment", "contradiction", "neutral",
     "deberta_entailment", "deberta_contradiction", "deberta_neutral",
     "textcnn_entailment", "textcnn_contradiction", "textcnn_neutral",
-    "evidence_title", "evidence_url", "evidence_snippet", "human_ok",
+    "ensemble_deberta_weight", "ensemble_textcnn_weight", "evidence_title", "evidence_url", "evidence_snippet", "human_ok",
 ]
 
 # Each condition is a distinct experimental pipeline. The fourth mode combines
-# RAG generation with 50/50 averaging of DeBERTa/TextCNN probabilities.
+# RAG generation with weighted averaging of DeBERTa/TextCNN probabilities.
 SYSTEMS = (
     {
         "key": "guarded_rag",
@@ -186,6 +186,14 @@ def run_eval(pipe, questions: list[dict], progress=print) -> list[dict]:
                 "cnn_contradiction_threshold": (f"{thresholds.cnn_contradict:.3f}" if thresholds.cnn_contradict is not None else ""),
                 "cnn_entail_ceiling": (f"{thresholds.cnn_entail_ceiling:.3f}" if thresholds.cnn_entail_ceiling is not None else ""),
                 "answer": answer.answer,
+                "ensemble_deberta_weight": (
+                    f"{getattr(verification, 'ensemble_deberta_weight', 0.5):.4f}"
+                    if verification is not None and mode["verifier"] == "ensemble" else ""
+                ),
+                "ensemble_textcnn_weight": (
+                    f"{getattr(verification, 'ensemble_textcnn_weight', 0.5):.4f}"
+                    if verification is not None and mode["verifier"] == "ensemble" else ""
+                ),
             }
             for claim_row in _claim_records(pipe, question, answer, verification, mode):
                 rows.append({**base, **claim_row, "human_ok": ""})

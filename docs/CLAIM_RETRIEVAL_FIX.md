@@ -1,47 +1,32 @@
-# Claim-level evidence retrieval fix
+# Claim-level evidence retrieval
 
-## Root cause found in the Apollo 11 run
+## Why the hybrid retrieval step is needed
 
-The bundled Apollo 11 knowledge-base chunks already contained the required information:
+A dense top-k search can return broad passages about a topic while missing the one sentence that states an exact date, name, or number. The source article may contain the fact even when the first semantic results do not.
 
-- `apollo-11-0000` contains the mission date range, **July 16–24, 1969**.
-- `apollo-11-0002` says that the crew **returned safely to Earth on July 24, splashing down in the Pacific Ocean**.
-- `apollo-11-0088` provides the detailed recovery sequence and records the July 24 splashdown.
+The Apollo 11 example in the bundled corpus illustrates this: one chunk contains the July 16–24, 1969 mission date range, and a nearby chunk describes the crew returning to Earth on July 24. Looking at one chunk alone can lose useful context.
 
-The previous claim verifier searched only a small semantic top-k for each claim, then appended the answer's question-level passages and stopped at the evidence limit. Broad Apollo 11 passages could therefore crowd out the exact date-bearing introduction chunk. The knowledge-base article itself was not missing the fact.
+## What the verifier does
 
-## Changes made
+1. **Semantic search:** oversamples vector-search results so paraphrased evidence has a chance to enter the candidate pool.
+2. **Keyword retrieval:** searches a cached inverted index of the chunk metadata instead of rescanning every chunk for every claim. It gives useful weight to names, dates, and numbers.
+3. **Date matching:** treats month/day/year as one date constraint, so a different day in the same month does not receive the same date match.
+4. **Answer-passage reuse:** keeps question-level retrieved passages as candidates for claims from the generated answer.
+5. **Adjacent context:** can include one nearby chunk from the same document section when it helps preserve a fact split across chunk boundaries.
+6. **NLI decision:** sends selected evidence to the configured verifier. Lexical matches never mark a claim `SUPPORTED` or `CONTRADICTED` on their own.
 
-1. **Hybrid claim retrieval:** candidate passages now come from an oversampled semantic search, the answer's retrieved passages, and a corpus-wide lexical scan.
-2. **Date-aware matching:** month/day/year are treated as a grouped date constraint. For example, `July 20, 1969` plus `December 24, 1968` does not count as evidence for `July 24, 1969`.
-3. **Event wording equivalents:** claim retrieval can connect wording such as `returned` with `splashdown` or `recovered`. These equivalents only select candidates; they do not determine the final verdict.
-4. **Adjacent context:** when useful, one nearby chunk from the same article section is supplied together to NLI. Distinct nearby chunks are also scored independently; the earlier index-distance filter could suppress a neighbouring but non-overlapping fact. Context windows are capped to reduce silent tokenizer truncation.
-5. **Transparent display and history:** the dashboard and CLI display adjacent context, and run history stores the context used for the decision.
-6. **The selected verifier remains the decision-maker:** lexical matching cannot mark a claim SUPPORTED or CONTRADICTED. The dashboard selects DeBERTa-only, TextCNN-only, or the dedicated 50/50 DeBERTa/TextCNN probability average per run. Lexical matching cannot itself decide a claim status.
+The keyword index and article-section lookup are built once for a loaded vector index and reused during claim verification. The existing FAISS index does not need to be rebuilt for this optimization.
 
-## Operational notes
+## Important limits
 
-- The existing FAISS index does not need to be rebuilt; the fix uses the existing `chunks.jsonl` metadata for lexical matching and adjacent context.
-- TextCNN does not need to be retrained for this retrieval fix. Keep the existing local checkpoint and vocabulary files.
-- DeBERTa retains its 0.70 support threshold. Standalone TextCNN has a separate provisional 0.55 support threshold because its confidence scale differs; this starting point was informed by the supplied diagnostic probes and is not statistically calibrated. Keep the earlier 86.7% dashboard Faithfulness Score separate from factual accuracy.
-- DeBERTa and TextCNN are standalone alternatives. `scripts/evaluate_nli_models.py` reports their independent results on the same MNLI mismatched sample.
+- The corpus is curated and contains 59 English Wikipedia articles. A fact outside the corpus cannot be supported by this system.
+- A true fact can still be marked `NOT_FOUND` when the retrieved passages do not state it clearly.
+- The verifier is a model, not a human fact-checker. Check the displayed passage and source, especially for negation, numeric differences, and dates.
 
 ## Regression coverage
 
-Tests cover hybrid retrieval recovering a date-bearing fact missed by the dense top result, correct month/day pairing, and the bundled Apollo 11 adjacent-chunk relationship. Run:
+The automated tests include an Apollo 11 date-retrieval example and date matching checks. Run them from the project root:
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+```bash
+pytest -q
 ```
-
-## Follow-up NLI input correction
-
-The initial TextCNN encoder placed all premise tokens before the hypothesis and hard-truncated the combined sequence. Long passages could therefore remove the hypothesis, which is essential for NLI. The encoder now reserves a token budget for the hypothesis, the network excludes padding-only convolution windows during max-pooling, and checkpoints carry an `encoding_version`. Legacy checkpoints are rejected safely and the runtime falls back to DeBERTa until a compatible TextCNN checkpoint is trained.
-
-
-## Threshold policy superseded by final release
-
-The earlier model-specific 0.70/0.55 support recommendation is superseded by the final shared-threshold configuration: 0.55 support, 0.90 contradiction and 0.20 maximum entailment for contradiction decisions across all verified modes. The combined mode uses 50/50 probability averaging.
-
-
-The earlier 70/30 weighted-soft-voting description is historical and superseded. Guarded RAG + CNN now averages the DeBERTa and TextCNN probabilities at 50/50. The overall combined support score is also the average of the two models’ supported-claim rates.

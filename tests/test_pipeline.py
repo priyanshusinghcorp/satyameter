@@ -233,3 +233,30 @@ def test_combined_mode_uses_equal_probability_weights_with_shared_thresholds():
     # Each model supplies half of the final score.
     assert scores[0].entailment == 0.595
     assert decide([evidence], Thresholds(0.55, 0.90, 0.20))[0] is Status.SUPPORTED
+
+
+def test_pipeline_rejects_questions_over_the_configured_limit():
+    import pytest
+    from dataclasses import replace
+
+    pipeline = make()
+    pipeline.settings = replace(pipeline.settings, max_question_chars=8)
+    with pytest.raises(ValueError, match="too long"):
+        pipeline.ask("This question is too long", guarded=True)
+
+
+def test_settings_normalise_ensemble_weights_safely():
+    settings = Settings(ensemble_deberta_weight=9.0, ensemble_textcnn_weight=1.0)
+    import pytest
+    assert settings.normalized_ensemble_weights == pytest.approx((0.9, 0.1))
+
+    large = Settings(ensemble_deberta_weight=1e308, ensemble_textcnn_weight=1e308)
+    assert large.normalized_ensemble_weights == pytest.approx((0.5, 0.5))
+
+    invalid = Settings(ensemble_deberta_weight=0.0, ensemble_textcnn_weight=0.0)
+    with pytest.raises(ValueError, match="greater than zero"):
+        _ = invalid.normalized_ensemble_weights
+
+    negative = Settings(ensemble_deberta_weight=-1.0, ensemble_textcnn_weight=1.0)
+    with pytest.raises(ValueError, match="non-negative"):
+        _ = negative.normalized_ensemble_weights

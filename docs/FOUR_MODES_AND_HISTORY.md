@@ -2,42 +2,46 @@
 
 ## Mode selection
 
-| Sidebar option | Answer generation | Claim verification |
+| Mode | Answer generation | Claim verification |
 |---|---|---|
-| Guarded RAG | RAG using retrieved evidence | DeBERTa NLI only |
-| CNN Verification | Direct LLM generation without RAG context | Claim-level evidence retrieval, then TextCNN only |
-| Unguarded baseline | Direct LLM generation without RAG | No claim extraction or verification |
-| Guarded RAG + CNN | RAG using retrieved evidence | 50% DeBERTa + 50% TextCNN probability averaging |
+| Guarded RAG | RAG with retrieved evidence | DeBERTa NLI only |
+| CNN Verification | Direct LLM answer without RAG context | Claim-level evidence retrieval, then TextCNN only |
+| Unguarded baseline | Direct LLM answer without RAG | No claim extraction or verifier in the production run |
+| Guarded RAG + CNN | RAG with retrieved evidence | Weighted DeBERTa + TextCNN probability average |
 
-The four modes remain independent. Only Guarded RAG + CNN runs both NLI models together. For each evidence and claim pair, the three DeBERTa probabilities and the three TextCNN probabilities are averaged with equal weights. For example, 93% entailment from DeBERTa and 40% from TextCNN produce 66.5% combined entailment. The usual decision thresholds are then applied to the averaged scores.
+The combined mode starts with equal 50% weights. Set `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` in `.env` to use other non-negative values; the code normalises the pair so the values do not need to add up to one. These are configuration controls, not evidence that any particular weighting is more accurate.
 
 ## Shared decision thresholds
 
-All verified modes start with the same operating thresholds:
+All verified modes start with these values:
 
-- Support (entailment): 0.55
-- Contradiction: 0.90
-- Maximum entailment for a contradiction decision: 0.20
+- Support (entailment): `0.55`
+- Contradiction: `0.90`
+- Maximum entailment for a contradiction decision: `0.20`
 
-A claim is SUPPORTED when the best evidence passage reaches the support threshold. It is CONTRADICTED only when the best contradiction score reaches the contradiction threshold and the strongest entailment score remains at or below the entailment ceiling. Otherwise, it is NOT FOUND.
+A claim is `SUPPORTED` when its best evidence passage reaches the support threshold. It is `CONTRADICTED` only when the best contradiction score reaches the contradiction threshold and the strongest entailment score remains at or below the entailment ceiling. Otherwise, it is `NOT_FOUND`.
 
-These are provisional operating values, not statistically calibrated accuracy guarantees. They should be evaluated against a held-out set of independently human-labelled Satyameter claims. The general MNLI benchmark and a small number of sample questions are not substitutes for that validation.
+These are provisional operating values, not statistically calibrated accuracy guarantees. They should be evaluated against independently labelled project claims using separate development and held-out test data.
 
 ## Evidence handling
 
-- Guarded RAG retrieves passages before answer generation and verifies claims with DeBERTa.
-- CNN Verification does not provide question-level RAG context to the generator. It retrieves evidence for claims after generation and verifies with TextCNN.
-- Unguarded baseline performs direct generation only; it does not retrieve, extract claims or verify.
-- Guarded RAG + CNN retrieves evidence before generation, then verifies each claim with the 50/50 average of DeBERTa and TextCNN probabilities.
+- Guarded RAG retrieves passages before answer generation, then checks extracted claims with DeBERTa.
+- CNN Verification gives the generator no RAG passages. After generation, the app retrieves evidence for each claim and checks it with TextCNN.
+- The unguarded baseline generates directly and does not run production claim extraction, retrieval, or verification.
+- Guarded RAG + CNN retrieves passages before generation, then checks each claim with the weighted average of both models' probabilities.
 
-A compatible TextCNN checkpoint is required for both CNN-related modes. If missing or incompatible, those modes remain visible but execution is disabled with a specific explanation.
+Hybrid claim retrieval uses semantic candidates, question-level answer passages, and a cached inverted keyword index. Date matching keeps month/day/year constraints together. A nearby passage from the same article section can be added as context when it helps. Keyword overlap only chooses passages; the NLI model decides the status.
 
-## Local history and timezone
-
-SQLite stores timestamps as timezone-aware UTC ISO-8601 values. The dashboard converts those values to `Asia/Kolkata` (India Standard Time, UTC+05:30) for display and labels them `IST`. The stored UTC values are not rewritten. Existing run rows and claim records are retained.
-
-The `runs` table stores the selected mode, generation model, verifier description, thresholds, evidence-grounded scores and elapsed time. The `claims` table stores claim-level outcomes, evidence metadata and, for the combined mode, both component-model probabilities.
+A compatible TextCNN checkpoint and vocabulary are required for both CNN-related modes. The app validates them before enabling those modes.
 
 ## Score interpretation
 
-For Guarded RAG and CNN Verification, the dashboard score is the share of claims marked SUPPORTED by that model. For Guarded RAG + CNN, it is the average of the DeBERTa and TextCNN support rates, with each model contributing 50%. The Unguarded baseline has no score because verification is not run. These scores measure support from retrieved evidence, not factual accuracy. The four-mode accuracy experiment must be calculated separately from human labels against independent sources.
+For Guarded RAG and CNN Verification, the dashboard score is the share of claims marked `SUPPORTED` by the selected verifier. For Guarded RAG + CNN, the headline score is the share of claims marked `SUPPORTED` by the combined probabilities and shared thresholds. DeBERTa-only and TextCNN-only support rates are shown separately as component comparisons; they are not averaged to form the headline score. The unguarded baseline has no verification score.
+
+These values measure evidence support from the supplied knowledge base, not factual accuracy. A `NOT_FOUND` result does not prove a claim is false.
+
+## Local history and timezone
+
+SQLite stores timestamps as UTC ISO-8601 values. The dashboard converts them to `Asia/Kolkata` (IST) for display without changing the stored values. The `runs` table stores the selected mode, generation model, verifier description, thresholds, evidence-support metrics, ensemble weights (when applicable), and elapsed time. The `claims` table stores claim-level outcomes, evidence metadata, and component-model scores where available.
+
+Older local databases are migrated with nullable columns. Existing records are retained. On Streamlit Community Cloud, local SQLite data may be cleared on restart or redeployment, so it is not permanent storage.

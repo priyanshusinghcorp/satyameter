@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
@@ -102,25 +103,21 @@ def _date_match_score(claim_date, haystack_text: str) -> float:
     return 1.0 if re.search(rf"\b{re.escape(year)}\b", nearby) else 0.75
 
 
-def lexical_relevance(claim: str, chunk: Chunk) -> float:
-    """Weighted query-term coverage with month/day/year matching as one fact."""
-    terms = _query_terms(claim)
+def _lexical_score(
+    terms: list[str], date_constraint, full_text: str, haystack: set[str]
+) -> float:
+    """Score one passage using cached tokens and the original date rules."""
     if not terms:
         return 0.0
-    full_text = f"{chunk.doc_title} {chunk.section} {chunk.text}"
-    haystack = _tokens(full_text)
+
     earned = 0.0
     total = 0.0
-
-    date_constraint = _claim_date(claim)
     date_terms = set()
     if date_constraint:
         month, day, year = date_constraint
         date_terms.update({month, day})
         if year:
             date_terms.add(year)
-        # One grouped date weight prevents (for example) "July 20" and
-        # "December 24" from incorrectly satisfying "July 24".
         date_weight = 1.5 + 2.0 + (2.0 if year else 0.0)
         total += date_weight
         earned += date_weight * _date_match_score(date_constraint, full_text)
@@ -139,13 +136,103 @@ def lexical_relevance(claim: str, chunk: Chunk) -> float:
     return earned / total if total else 0.0
 
 
+def lexical_relevance(claim: str, chunk: Chunk) -> float:
+    """Weighted query-term coverage with month/day/year matching as one fact."""
+    terms = _query_terms(claim)
+    full_text = f"{chunk.doc_title} {chunk.section} {chunk.text}"
+    return _lexical_score(terms, _claim_date(claim), full_text, _tokens(full_text))
+
+
+class _LexicalCorpusIndex:
+    """A small inverted index for fast keyword and date candidate lookup."""
+
+    def __init__(self, chunks: list[Chunk]):
+        self.chunks = chunks
+        self.full_text: list[str] = []
+        self.tokens: list[set[str]] = []
+        self.text_tokens: list[set[str]] = []
+        self.postings: dict[str, list[int]] = defaultdict(list)
+        self.by_section: dict[tuple[str, str], list[int]] = defaultdict(list)
+        self.position_by_id: dict[str, int] = {}
+
+        for position, chunk in enumerate(chunks):
+            full_text = f"{chunk.doc_title} {chunk.section} {chunk.text}"
+            tokens = _tokens(full_text)
+            self.full_text.append(full_text)
+            self.tokens.append(tokens)
+            self.text_tokens.append(_tokens(chunk.text))
+            self.position_by_id[chunk.chunk_id] = position
+            self.by_section[(chunk.doc_title, chunk.section)].append(position)
+            for token in tokens:
+                self.postings[token].append(position)
+
+    def score(self, claim: str, position: int) -> float:
+        return _lexical_score(
+            _query_terms(claim), _claim_date(claim),
+            self.full_text[position], self.tokens[position],
+        )
+
+    def search(self, claim: str, limit: int) -> list[tuple[float, int, Chunk]]:
+        terms = _query_terms(claim)
+        if not terms:
+            return []
+
+        search_terms = set(terms)
+        date_constraint = _claim_date(claim)
+        if date_constraint:
+            search_terms.update(date_constraint)
+        for term in tuple(search_terms):
+            search_terms.update(TERM_ALIASES.get(term, ()))
+
+        positions: set[int] = set()
+        for term in search_terms:
+            positions.update(self.postings.get(term, ()))
+
+        ranked = []
+        for position in positions:
+            score = _lexical_score(
+                terms, date_constraint,
+                self.full_text[position], self.tokens[position],
+            )
+            if score > 0:
+                ranked.append((score, position, self.chunks[position]))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        return ranked[:limit]
+
+    def nearby(self, primary: Chunk, distance: int = 2) -> list[int]:
+        position = self.position_by_id.get(primary.chunk_id)
+        if position is None:
+            return []
+        group = self.by_section.get((primary.doc_title, primary.section), ())
+        return [
+            other for other in group
+            if other != position
+            and 0 < abs(self.chunks[other].chunk_index - primary.chunk_index) <= distance
+        ]
+
+
+def _get_lexical_index(index) -> _LexicalCorpusIndex | None:
+    """Build the lexical index once for each loaded vector index."""
+    chunks = getattr(index, "chunks", None)
+    if not chunks:
+        return None
+    cached = getattr(index, "_satyameter_lexical_index", None)
+    if cached is None:
+        cached = _LexicalCorpusIndex(chunks)
+        try:
+            setattr(index, "_satyameter_lexical_index", cached)
+        except (AttributeError, TypeError):
+            # Some test doubles are immutable; they still get the correct,
+            # slightly slower fallback below.
+            return cached
+    return cached
+
+
 def _candidate_pool(claim: str, index, answer_hits: list | None, claim_k: int):
-    """Merge semantic, lexical and answer-context hits before choosing NLI passages."""
+    """Merge semantic, keyword and answer-context hits before NLI scoring."""
     pool_size = max(20, claim_k * 5)
     records: dict[str, dict] = {}
 
-    # Semantic search is useful for paraphrases, but a small top-k can miss an
-    # exact date-bearing chunk. Oversample before the final evidence cap.
     for hit in index.search(claim, k=pool_size):
         records[hit.chunk.chunk_id] = {
             "chunk": hit.chunk, "dense_score": float(hit.score), "source": "claim",
@@ -157,23 +244,12 @@ def _candidate_pool(claim: str, index, answer_hits: list | None, claim_k: int):
             records[hit.chunk.chunk_id] = {
                 "chunk": hit.chunk, "dense_score": float(hit.score), "source": "answer",
             }
-        elif current["dense_score"] is None:
-            current["dense_score"] = float(hit.score)
 
-    # A corpus-wide lexical pass guarantees that exact names/dates are not
-    # discarded solely because their embedding rank is lower than a broad topic
-    # passage. The corpus is small (about five thousand chunks), so this scan is
-    # inexpensive compared with running the two NLI models.
     all_chunks = getattr(index, "chunks", None)
-    if all_chunks:
-        lexical_hits = sorted(
-            ((lexical_relevance(claim, chunk), chunk) for chunk in all_chunks),
-            key=lambda pair: pair[0],
-            reverse=True,
-        )
-        for lexical_score, chunk in lexical_hits[:pool_size]:
-            if lexical_score <= 0:
-                continue
+    lexical_index = _get_lexical_index(index) if all_chunks else None
+    if lexical_index is not None:
+        lexical_hits = lexical_index.search(claim, pool_size)
+        for lexical_score, _position, chunk in lexical_hits:
             records.setdefault(
                 chunk.chunk_id,
                 {"chunk": chunk, "dense_score": None, "source": "lexical"},
@@ -182,14 +258,18 @@ def _candidate_pool(claim: str, index, answer_hits: list | None, claim_k: int):
     ranked = []
     for record in records.values():
         chunk = record["chunk"]
-        lexical_score = lexical_relevance(claim, chunk)
+        if lexical_index is not None:
+            position = lexical_index.position_by_id.get(chunk.chunk_id)
+            lexical_score = lexical_index.score(claim, position) if position is not None else 0.0
+        else:
+            lexical_score = lexical_relevance(claim, chunk)
+
         dense_score = record["dense_score"]
         if dense_score is None:
             combined = lexical_score
         else:
-            # FAISS uses cosine similarity. Normalize its [-1, 1] range before
-            # blending with lexical coverage; lexical weight is intentionally
-            # substantial for dates, names and numeric facts.
+            # Cosine scores are mapped to [0, 1] before blending with the
+            # keyword score. Exact dates and numbers still get useful weight.
             dense_normalized = max(0.0, min(1.0, (dense_score + 1.0) / 2.0))
             combined = 0.60 * lexical_score + 0.40 * dense_normalized
         ranked.append((combined, lexical_score, record["source"], chunk))
@@ -199,32 +279,40 @@ def _candidate_pool(claim: str, index, answer_hits: list | None, claim_k: int):
 
 
 def _adjacent_context(index, primary: Chunk, claim: str, max_neighbors: int = 1) -> list[Chunk]:
-    """Add nearby same-section chunks when they supply date/event context."""
-    all_chunks = getattr(index, "chunks", None)
-    if not all_chunks or max_neighbors <= 0:
+    """Add a nearby passage from the same section when it helps with context."""
+    if max_neighbors <= 0:
         return []
-    neighbors = [
-        chunk for chunk in all_chunks
-        if chunk.chunk_id != primary.chunk_id
-        and chunk.doc_title == primary.doc_title
-        and chunk.section == primary.section
-        and 0 < abs(chunk.chunk_index - primary.chunk_index) <= 2
-    ]
+
+    lexical_index = _get_lexical_index(index)
+    if lexical_index is not None:
+        positions = lexical_index.nearby(primary)
+        neighbors = [
+            (lexical_index.score(claim, position), lexical_index.chunks[position])
+            for position in positions
+        ]
+    else:
+        all_chunks = getattr(index, "chunks", None)
+        if not all_chunks:
+            return []
+        neighbors = [
+            (lexical_relevance(claim, chunk), chunk)
+            for chunk in all_chunks
+            if chunk.chunk_id != primary.chunk_id
+            and chunk.doc_title == primary.doc_title
+            and chunk.section == primary.section
+            and 0 < abs(chunk.chunk_index - primary.chunk_index) <= 2
+        ]
+
     neighbors.sort(
-        key=lambda chunk: (
-            lexical_relevance(claim, chunk),
-            -abs(chunk.chunk_index - primary.chunk_index),
-        ),
+        key=lambda item: (item[0], -abs(item[1].chunk_index - primary.chunk_index)),
         reverse=True,
     )
     selected = []
     word_count = len(primary.text.split())
-    for neighbor in neighbors:
-        relevance = lexical_relevance(claim, neighbor)
+    for relevance, neighbor in neighbors:
         if relevance < 0.12:
             continue
         neighbor_words = len(neighbor.text.split())
-        # Keep a context window comfortably below the NLI token limit.
         if word_count + neighbor_words > 210:
             continue
         selected.append(neighbor)
@@ -314,13 +402,15 @@ class Verification:
     latency_s: float
     deberta_support_rate: float | None = None
     textcnn_support_rate: float | None = None
+    ensemble_deberta_weight: float = 0.5
+    ensemble_textcnn_weight: float = 0.5
 
 
 def decide(evidence: list[EvidenceScore], t: Thresholds) -> tuple[Status, EvidenceScore | None]:
     """Use the NLI scores and selected thresholds to label the claim.
 
-    In the combined mode, the scores are the 50/50 average of DeBERTa and
-    TextCNN. The separate model scores are kept for checking the result.
+    In the combined mode, the scores are the configured weighted average of
+    DeBERTa and TextCNN. The separate model scores remain available for review.
     """
     if not evidence:
         return Status.NOT_FOUND, None
@@ -385,10 +475,10 @@ def rethreshold(result: Verification, thresholds: Thresholds) -> Verification:
         status, best = decide(verdict.evidence, thresholds)
         verdicts.append(ClaimVerdict(verdict.claim, status, best, verdict.evidence))
 
+    # Keep the headline score consistent with the claim labels shown below it.
+    # Individual model support rates are still reported separately for comparison.
     faithfulness, contradiction_rate, coverage = summarize(verdicts)
     deberta_rate, textcnn_rate = _combined_support_rates(verdicts, thresholds)
-    if deberta_rate is not None and textcnn_rate is not None:
-        faithfulness = 0.5 * deberta_rate + 0.5 * textcnn_rate
 
     return replace(
         result,
@@ -423,13 +513,28 @@ def verify_claim(
     # Only suppress near-identical text; keep adjacent chunks as independent
     # NLI candidates so a precise fact cannot be hidden inside a long premise.
     selected = []
+    lexical_index = _get_lexical_index(index)
     for combined_score, lexical_score, source, chunk in ranked:
-        tokens = _tokens(chunk.text)
+        position = (
+            lexical_index.position_by_id.get(chunk.chunk_id)
+            if lexical_index is not None else None
+        )
+        tokens = (
+            lexical_index.text_tokens[position]
+            if position is not None else _tokens(chunk.text)
+        )
         is_duplicate = False
         for prior_chunk, *_ in selected:
             if prior_chunk.doc_title != chunk.doc_title or prior_chunk.section != chunk.section:
                 continue
-            prior_tokens = _tokens(prior_chunk.text)
+            prior_position = (
+                lexical_index.position_by_id.get(prior_chunk.chunk_id)
+                if lexical_index is not None else None
+            )
+            prior_tokens = (
+                lexical_index.text_tokens[prior_position]
+                if prior_position is not None else _tokens(prior_chunk.text)
+            )
             overlap = len(tokens & prior_tokens) / max(1, min(len(tokens), len(prior_tokens)))
             if overlap >= 0.82:
                 is_duplicate = True
@@ -489,8 +594,6 @@ def verify_answer(
     ]
     faithfulness, contradiction_rate, coverage = summarize(verdicts)
     deberta_rate, textcnn_rate = _combined_support_rates(verdicts, thresholds)
-    if deberta_rate is not None and textcnn_rate is not None:
-        faithfulness = 0.5 * deberta_rate + 0.5 * textcnn_rate
     return Verification(
         question=rag_answer.question,
         answer=rag_answer.answer,
@@ -501,4 +604,6 @@ def verify_answer(
         latency_s=time.perf_counter() - start,
         deberta_support_rate=deberta_rate,
         textcnn_support_rate=textcnn_rate,
+        ensemble_deberta_weight=float(getattr(nli, "deberta_weight", 0.5)),
+        ensemble_textcnn_weight=float(getattr(nli, "textcnn_weight", 0.5)),
     )

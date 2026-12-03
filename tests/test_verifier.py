@@ -292,3 +292,43 @@ def test_evidence_display_keeps_best_candidate_first_for_not_found():
     verdict = ClaimVerdict("claim", Status.NOT_FOUND, best, [weak, best])
     ordered = order_evidence_for_display(verdict)
     assert ordered[0] is best
+
+
+def test_cached_lexical_index_matches_full_scan_for_claim_candidates():
+    from satyameter.verification.verifier import (
+        _LexicalCorpusIndex, _get_lexical_index, lexical_relevance,
+    )
+
+    chunks = [
+        chunk(1, "Apollo 11 took place from July 16–24, 1969."),
+        chunk(2, "The crew returned safely to Earth on July 24, splashing down."),
+        chunk(3, "The mission landed on the Moon in July 1969."),
+        chunk(4, "A completely unrelated article about photosynthesis."),
+    ]
+    index = FakeIndex(chunks)
+    claim = "Apollo 11 returned on July 24 1969."
+
+    cached = _get_lexical_index(index)
+    assert cached is _get_lexical_index(index)
+    assert isinstance(cached, _LexicalCorpusIndex)
+
+    expected = [
+        (lexical_relevance(claim, item), item.chunk_id)
+        for item in chunks
+        if lexical_relevance(claim, item) > 0
+    ]
+    expected.sort(key=lambda item: (-item[0], next(i for i, c in enumerate(chunks) if c.chunk_id == item[1])))
+    actual = [(score, item.chunk_id) for score, _position, item in cached.search(claim, limit=20)]
+    assert actual == expected
+
+
+def test_lexical_index_keeps_document_and_section_neighbours_together():
+    from satyameter.verification.verifier import _LexicalCorpusIndex
+
+    first = Chunk("first", "Apollo 11", "https://x/a", "Timeline", 0, "The mission began in July.")
+    second = Chunk("second", "Apollo 11", "https://x/a", "Timeline", 2, "The crew returned on July 24, 1969.")
+    other_section = Chunk("other", "Apollo 11", "https://x/a", "Recovery", 1, "Recovery took place in July.")
+    corpus = _LexicalCorpusIndex([first, second, other_section])
+
+    assert corpus.nearby(first) == [1]
+    assert corpus.nearby(second) == [0]

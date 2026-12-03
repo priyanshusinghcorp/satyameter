@@ -1,16 +1,20 @@
 # TextCNN model files
 
-After training, this folder contains:
+The compatible TextCNN artifacts are included in this project bundle:
 
-- `textcnn_nli.pt` — trained PyTorch TextCNN weights and metadata, including `encoding_version`.
-- `textcnn_vocab.json` — token-to-ID vocabulary used by those weights.
+- `textcnn_nli.pt` — PyTorch checkpoint, model configuration, and encoding version.
+- `textcnn_vocab.json` — token-to-ID vocabulary used by the checkpoint.
+- `nli_comparison.json` — saved standalone MNLI benchmark snapshot for DeBERTa and TextCNN.
 
-These generated model files are not included in the source ZIP. Train them locally using `docs/TEXTCNN_SETUP.md`. Keep the two files together; the vocabulary must match the checkpoint. A checkpoint trained with the legacy encoder is intentionally rejected because that encoder could truncate the hypothesis before inference.
+Keep `textcnn_nli.pt` and `textcnn_vocab.json` together. The runtime checks that their dimensions, token IDs, class order, and encoder version match before it enables either CNN-related mode. An incompatible checkpoint is rejected with a readable message; it is not silently substituted.
 
-The Streamlit dashboard has four modes. Guarded RAG uses RAG generation + DeBERTa NLI. CNN Verification uses direct LLM generation followed by claim-evidence retrieval + TextCNN NLI. Unguarded baseline performs direct generation only, with no retrieval or verification. Guarded RAG + CNN combines RAG generation with a 50/50 average of DeBERTa and TextCNN NLI probabilities, followed by the shared thresholds. CNN Verification remains TextCNN-only. Both CNN-related modes require a compatible checkpoint.
+## How the models are used
 
-`nli_comparison.json` is a benchmark snapshot supplied from the developer's
-MNLI validation run. It reports standalone TextCNN and DeBERTa results on
-3,000 `validation_mismatched` examples. It is general NLI benchmark data, not
-Satyameter-domain factual accuracy. The dashboard uses it only as a transparent
-model-quality notice; it is not used to set the end-user's verdicts.
+- **Guarded RAG:** DeBERTa NLI only.
+- **CNN Verification:** TextCNN NLI only, after claim-level evidence retrieval.
+- **Guarded RAG + CNN:** DeBERTa and TextCNN probabilities are averaged. The starting weights are 50% / 50%; `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` in `.env` can change them.
+- **Unguarded baseline:** no verifier is run.
+
+The benchmark JSON is a saved comparison on 3,000 general MNLI mismatched-validation examples. It is not a measurement of factual accuracy on the Satyameter corpus. The supplied snapshot reports a lower TextCNN score than DeBERTa, so the CNN and combined modes should remain experimental until they are tested on independently labelled project claims.
+
+To retrain TextCNN, follow [`docs/TEXTCNN_SETUP.md`](../docs/TEXTCNN_SETUP.md). Retraining replaces the checkpoint and vocabulary, so keep a backup of the current pair first.

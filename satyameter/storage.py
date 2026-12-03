@@ -62,7 +62,9 @@ class SQLiteStore:
                     cnn_contradiction_threshold REAL,
                     cnn_entail_ceiling REAL,
                     latency_s REAL NOT NULL,
-                    total_elapsed_s REAL
+                    total_elapsed_s REAL,
+                    ensemble_deberta_weight REAL,
+                    ensemble_textcnn_weight REAL
                 );
                 CREATE TABLE IF NOT EXISTS claims (
                     claim_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +112,8 @@ class SQLiteStore:
                 "cnn_contradiction_threshold": "REAL",
                 "cnn_entail_ceiling": "REAL",
                 "total_elapsed_s": "REAL",
+                "ensemble_deberta_weight": "REAL",
+                "ensemble_textcnn_weight": "REAL",
             }
             for name, sql_type in migrations.items():
                 if name not in columns:
@@ -121,14 +125,26 @@ class SQLiteStore:
     ) -> int:
         """Save a completed run and return its generated run ID."""
         created_at = datetime.now(timezone.utc).isoformat()
+        has_ensemble = bool(
+            verification is not None
+            and (
+                "ensemble" in (verifier_model or "").lower()
+                or any(
+                    "DeBERTa" in getattr(item, "model_scores", {})
+                    and "TextCNN" in getattr(item, "model_scores", {})
+                    for verdict in verification.verdicts for item in verdict.evidence
+                )
+            )
+        )
         with self._connect() as db:
             cursor = db.execute(
                 """INSERT INTO runs (
                     created_at, question, rewritten_query, mode, model, verifier_model, answer,
                     faithfulness, contradiction_rate, coverage, support_threshold,
                     contradiction_threshold, entail_ceiling, cnn_support_threshold,
-                    cnn_contradiction_threshold, cnn_entail_ceiling, latency_s, total_elapsed_s
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    cnn_contradiction_threshold, cnn_entail_ceiling, latency_s, total_elapsed_s,
+                    ensemble_deberta_weight, ensemble_textcnn_weight
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     created_at,
                     answer.question,
@@ -148,6 +164,8 @@ class SQLiteStore:
                     getattr(thresholds, "cnn_entail_ceiling", None) if verification is not None else None,
                     verification.latency_s if verification is not None else 0.0,
                     total_elapsed_s,
+                    getattr(verification, "ensemble_deberta_weight", None) if has_ensemble else None,
+                    getattr(verification, "ensemble_textcnn_weight", None) if has_ensemble else None,
                 ),
             )
             run_id = int(cursor.lastrowid)
@@ -186,7 +204,12 @@ class SQLiteStore:
         limit = max(1, min(int(limit), 100))
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM runs ORDER BY run_id DESC LIMIT ?", (limit,)
+                """SELECT runs.*,
+                          (SELECT COUNT(*) FROM claims WHERE claims.run_id = runs.run_id) AS claim_count
+                   FROM runs
+                   ORDER BY run_id DESC
+                   LIMIT ?""",
+                (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
 

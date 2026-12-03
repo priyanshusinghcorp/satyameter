@@ -1,13 +1,27 @@
-.venv/
-.env
-.env.backup
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
-data/cache.sqlite
-data/history.sqlite
-data/eval/results.md
-# Generated four-mode evaluation outputs 
+.mypy_cache/
+.ruff_cache/
+
+# Local environments and credentials
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Local app data and generated reports
+data/*.sqlite
+data/*.sqlite3
+data/*.db
 data/eval/claims_to_label_four_modes.csv
-data/eval/results_four_modes.md
-data/eval/four_mode_accuracy.svg
+data/eval/results*.md
+data/eval/results*.svg
+
+# Editor / operating-system files
+.DS_Store
+Thumbs.db
+.vscode/

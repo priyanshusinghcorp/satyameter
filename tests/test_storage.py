@@ -39,6 +39,7 @@ def test_save_run_and_read_back_claims(tmp_path):
     assert runs[0]["model"] == answer.model
     assert runs[0]["verifier_model"].startswith("DeBERTa NLI (standalone")
     assert len(claims) == 1
+    assert runs[0]["claim_count"] == 1
     assert claims[0]["status"] == "SUPPORTED"
     assert claims[0]["evidence_url"] == chunk.url
 
@@ -82,6 +83,9 @@ def test_history_migrates_existing_database_and_records_verifier(tmp_path):
         "deberta_entailment", "deberta_contradiction", "deberta_neutral",
         "textcnn_entailment", "textcnn_contradiction", "textcnn_neutral",
     }.issubset(claim_columns)
+    with sqlite3.connect(path) as db:
+        run_columns = {row[1] for row in db.execute("PRAGMA table_info(runs)").fetchall()}
+    assert {"ensemble_deberta_weight", "ensemble_textcnn_weight"}.issubset(run_columns)
 
 
 def test_history_distinguishes_deberta_and_textcnn_runs(tmp_path):
@@ -168,6 +172,7 @@ def test_history_persists_both_component_scores_for_combined_verification(tmp_pa
     verification = SimpleNamespace(
         verdicts=[verdict], faithfulness=1.0, contradiction_rate=0.0,
         coverage=1.0, latency_s=0.1,
+        ensemble_deberta_weight=0.9, ensemble_textcnn_weight=0.1,
     )
     store = SQLiteStore(tmp_path / "history.sqlite")
     run_id = store.save_run(
@@ -176,6 +181,9 @@ def test_history_persists_both_component_scores_for_combined_verification(tmp_pa
         thresholds=Thresholds(0.55, 0.90, 0.20, 0.55, 0.90, 0.20),
     )
     claim = store.claims_for_run(run_id)[0]
+    history = store.recent_runs(1)[0]
+    assert history["ensemble_deberta_weight"] == 0.9
+    assert history["ensemble_textcnn_weight"] == 0.1
     assert claim["deberta_entailment"] == 0.98
     assert claim["textcnn_entailment"] == 0.60
     assert claim["entailment"] == evidence.scores.entailment
@@ -188,3 +196,23 @@ def test_history_timestamp_is_displayed_in_ist_without_changing_stored_utc():
     assert format_ist_timestamp("2026-11-16T18:44:50+00:00") == "17-Nov-2026 12:14:50 AM IST"
     assert format_ist_timestamp("2026-11-16T18:44:50") == "17-Nov-2026 12:14:50 AM IST"
     assert format_ist_timestamp(None) == "—"
+
+
+def test_history_saves_ensemble_weights_even_when_no_claim_has_evidence(tmp_path):
+    from types import SimpleNamespace
+
+    store = SQLiteStore(tmp_path / "history.sqlite")
+    answer = SimpleNamespace(
+        question="A question?", rewritten_query=None, answer="An answer.", model="groq:test"
+    )
+    verification = SimpleNamespace(
+        verdicts=[], faithfulness=None, contradiction_rate=None, coverage=None, latency_s=0.1,
+        ensemble_deberta_weight=0.9, ensemble_textcnn_weight=0.1,
+    )
+    store.save_run(
+        answer, verification, "Guarded RAG + CNN",
+        "DeBERTa + TextCNN NLI ensemble (90%/10% weighted probabilities)",
+    )
+    row = store.recent_runs(1)[0]
+    assert row["ensemble_deberta_weight"] == 0.9
+    assert row["ensemble_textcnn_weight"] == 0.1

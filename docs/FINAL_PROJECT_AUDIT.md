@@ -1,27 +1,46 @@
-# Final project audit notes
+# Project audit and verification notes
 
-## Independent experiment modes
+This document records the current repository shape and the checks run while preparing the GitHub-ready bundle. It does not claim that every external service or downloaded model was run end to end.
 
-The Streamlit application exposes four distinct modes:
+## Repository structure
 
-1. Guarded RAG — RAG answer generation, standalone DeBERTa NLI verification.
-2. CNN Verification — direct LLM generation without RAG context, followed by claim-level retrieval and standalone TextCNN verification.
-3. Unguarded baseline — direct LLM generation only, with no claim extraction or verification.
-4. Guarded RAG + CNN — RAG answer generation and 50/50 DeBERTa + TextCNN probability averaging, with shared decision thresholds.
+The active application is kept at the repository root:
 
-Only the dedicated Guarded RAG + CNN mode calls both models together. Guarded RAG and CNN Verification remain standalone; the unguarded baseline has no score fields because it does not verify claims. CNN-related modes require the compatible trained checkpoint.
+- `app/streamlit_app.py` is the Streamlit entry point.
+- `satyameter/` contains the Python package imported by the app and CLI.
+- `data/` contains the curated Wikipedia articles, prebuilt index, and evaluation files.
+- `models/` contains the compatible TextCNN checkpoint and vocabulary.
+- `tests/` contains the automated test suite.
 
-## History migration
+The nested duplicate project tree from the uploaded ZIP has been removed. Keeping one copy avoids two different versions of the verifier and documentation being mistaken for the active implementation.
 
-The `runs` table records the LLM generation model, verifier description, and separate DeBERTa/TextCNN thresholds. The `claims` table records the weighted probabilities and, for the combined mode, each model component score. Existing SQLite history databases are migrated on startup with `ALTER TABLE`; old rows remain intact.
+## Current modes
 
-## Tests
+The dashboard has four modes: Guarded RAG (DeBERTa), CNN Verification (TextCNN), Unguarded baseline (no verifier), and Guarded RAG + CNN (weighted probability average). The combined mode defaults to 50/50, but the weights are configurable. They are not calibrated against human-labelled project claims.
 
-Run `python -m pytest -q` from the project root. The tests cover that the DeBERTa mode calls DeBERTa only, the CNN mode calls TextCNN only, and the history database migrates safely. Real-model performance must still be assessed using the local checkpoint and held-out labelled data.
+## Checks in this build environment
 
+The build environment has Python, PyTorch, NumPy, and pytest. The tests use fake model clients for most unit-level checks. The TextCNN checkpoint and vocabulary were loaded and a sample prediction was produced. The CLI help command and Python compilation checks also ran.
 
-## Four-mode evaluation workflow
+`faiss-cpu`, `sentence-transformers`, `transformers`, `groq`, and `streamlit` were not installed in the build environment. Because of that, the FAISS integration test was skipped and a full Streamlit/Groq/DeBERTa deployment run could not be performed here. The actual hosted app still needs its Streamlit environment, Internet access for model downloads, and a valid Groq key.
 
-The evaluator now runs the same 24 questions through all four modes and writes `data/eval/claims_to_label_four_modes.csv`, preserving the older legacy CSV. Baseline claims are extracted after answer generation only to make a manual-review sheet; no production verification runs in baseline mode. The scoring utility computes factual accuracy from independent `human_ok` labels and verifier PRF only for the modes that actually run a verifier.
+Run the complete suite on a machine with the app requirements installed:
 
-All verified modes use shared provisional thresholds: 0.55 support, 0.90 contradiction and 0.20 maximum entailment for a contradiction decision. These are not statistically calibrated final thresholds. Each run's selected thresholds and total runtime are saved in SQLite history. UTC timestamps are converted to Asia/Kolkata for dashboard display; database values remain UTC.
+```bash
+python -m pip install -r requirements-dev.txt
+pytest -q
+```
+
+## Evaluation status
+
+The bundled question set contains 24 questions (16 in-corpus, 5 false-premise, 3 out-of-corpus). The legacy 316-claim CSV has blank human labels. No end-to-end factual accuracy, verifier precision/recall/F1, or calibrated ensemble benefit is claimed in this release.
+
+The MNLI comparison JSON is a standalone model benchmark snapshot, not a Satyameter-domain evaluation. See [`data/eval/README.md`](../data/eval/README.md) before reporting results.
+
+## Remaining boundaries
+
+- The corpus is limited to 59 English Wikipedia articles and is not updated automatically.
+- `NOT_FOUND` is lack of evidence in the current knowledge base, not proof of a false claim.
+- The Streamlit run limit is per browser session and is not a complete abuse-prevention system. Use provider-side API usage controls.
+- Streamlit Community Cloud local SQLite storage may reset.
+- No project-wide software licence has been selected in this bundle. The Wikipedia corpus retains its upstream attribution and share-alike obligations.

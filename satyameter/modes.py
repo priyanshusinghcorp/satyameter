@@ -1,4 +1,4 @@
-"""Canonical, independent Satyameter modes and shared decision thresholds."""
+"""The four experiment modes shown in the Satyameter dashboard."""
 
 from __future__ import annotations
 
@@ -21,16 +21,14 @@ MODE_CONFIGS: dict[str, ModeConfig] = {
     "Guarded RAG + CNN": ModeConfig("Guarded RAG + CNN", True, "ensemble", True, True),
 }
 
-# Shared provisional operating point for DeBERTa, TextCNN and the 50/50 probability average.
-# Calibrate these values against independently human-labelled claims before
-# treating them as validated performance thresholds.
+# Starting values only. They need to be checked against human-reviewed claims
+# before being described as calibrated thresholds.
 SHARED_THRESHOLDS = {
     "entail": 0.55,
     "contradict": 0.90,
     "entail_ceiling": 0.20,
 }
 
-# Backward-compatible aliases used by existing evaluation and test modules.
 CNN_STARTING_THRESHOLDS = SHARED_THRESHOLDS
 DEBERTA_STARTING_THRESHOLDS = SHARED_THRESHOLDS
 ENSEMBLE_DEBERTA_THRESHOLDS = SHARED_THRESHOLDS

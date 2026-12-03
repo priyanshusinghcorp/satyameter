@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import html
+import logging
 import os
 import sys
 import time
+from urllib.parse import quote, urlsplit, urlunsplit
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +38,39 @@ except Exception:
     pass
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
+MAX_SESSION_RUNS_PER_HOUR = 10
+SESSION_WINDOW_SECONDS = 60 * 60
+
+# A light theme with clearer spacing and less visual noise.
+st.markdown(
+    """
+    <style>
+    .block-container {padding-top: 2rem; padding-bottom: 3rem; max-width: 1440px;}
+    [data-testid="stSidebar"] {border-right: 1px solid rgba(120, 135, 155, .18);}
+    [data-testid="stMetric"] {
+        background: var(--secondary-background-color);
+        border: 1px solid rgba(120, 135, 155, .18);
+        border-radius: 14px;
+        padding: 14px 16px;
+    }
+    [data-testid="stMetricLabel"] p {font-size: .82rem;}
+    [data-testid="stMetricValue"] {font-size: 1.65rem;}
+    div.stButton > button[kind="primary"] {
+        border-radius: 10px; min-height: 2.8rem; font-weight: 650;
+    }
+    div.stButton > button {border-radius: 9px;}
+    [data-testid="stExpander"] {border-radius: 11px;}
+    [data-testid="stAlert"] {border-radius: 11px;}
+    .satyameter-eyebrow {
+        color: #3978ae; font-size: .72rem; font-weight: 750;
+        letter-spacing: .17em; text-transform: uppercase; margin-bottom: .35rem;
+    }
+    .satyameter-subtitle {color: var(--text-color); opacity: .72; font-size: 1rem;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 def clear_verification_state() -> None:
@@ -56,10 +91,45 @@ def sync_example_question() -> None:
     clear_verification_state()
 
 
+def safe_source_url(value: str | None) -> str | None:
+    """Only show links to HTTPS Wikipedia pages from the bundled corpus."""
+    if not value:
+        return None
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (host == "wikipedia.org" or host.endswith(".wikipedia.org")):
+        return None
+    if parsed.username or parsed.password or port not in (None, 443):
+        return None
+    # Keep only the validated host and safely encode the path before putting
+    # the URL inside a Markdown link. Query strings and fragments are not needed.
+    safe_path = quote(parsed.path, safe="/%:@-._~!$&'*+,;=%")
+    return urlunsplit(("https", host, safe_path, "", ""))
+
+
+def recent_session_requests() -> list[float]:
+    """Return this browser session's run times from the last hour."""
+    now = time.time()
+    history = st.session_state.get("request_history", [])
+    history = [stamp for stamp in history if now - stamp < SESSION_WINDOW_SECONDS]
+    st.session_state["request_history"] = history
+    return history
+
+
+def record_session_request() -> None:
+    history = recent_session_requests()
+    history.append(time.time())
+    st.session_state["request_history"] = history
+
+
 STATUS_META = {
     Status.SUPPORTED: {"label": "SUPPORTED", "color": "#16865b", "icon": "✓"},
     Status.CONTRADICTED: {"label": "CONTRADICTED", "color": "#c44747", "icon": "×"},
-    Status.NOT_FOUND: {"label": "NOT FOUND", "color": "#a87519", "icon": "?"},
+    Status.NOT_FOUND: {"label": "NOT FOUND IN KNOWLEDGE BASE", "color": "#a87519", "icon": "?"},
 }
 EXAMPLES = [
     "Who discovered penicillin and when?",
@@ -133,10 +203,13 @@ def render_verdict(verdict, verifier_label: str) -> None:
                         st.warning("Decision evidence: this passage produced the strongest contradiction score.")
                     else:
                         st.info("Best available candidate: its entailment score is still below the support threshold.")
-                st.markdown(
+                source_url = safe_source_url(chunk.url)
+                heading = (
                     f"**Passage {number}: {html.escape(chunk.doc_title)} — "
-                    f"{html.escape(chunk.section)}**  ·  "
-                    f"[Open source]({chunk.url})"
+                    f"{html.escape(chunk.section)}**"
+                )
+                st.markdown(
+                    heading + (f"  ·  [Open source]({source_url})" if source_url else "")
                 )
                 retrieval_label = {
                     "claim": "Claim-level semantic retrieval (hybrid reranking)",
@@ -181,16 +254,16 @@ def render_verdict(verdict, verifier_label: str) -> None:
 # Sidebar controls
 with st.sidebar:
     st.markdown("## SATYAMETER")
-    st.caption("Evidence-first AI answer inspection")
+    st.caption("Evidence-first answer checking")
     st.divider()
     answer_mode = st.radio(
         "System mode",
         list(MODE_CONFIGS),
         help=(
-            "Guarded RAG: RAG generation + DeBERTa verification. "
-            "CNN Verification: direct LLM generation, then claim-level evidence retrieval + TextCNN. "
-            "Unguarded baseline: direct LLM generation without retrieval or verification. "
-            "Guarded RAG + CNN: RAG generation + 50/50 averaging of DeBERTa / TextCNN probabilities."
+            "Guarded RAG: a source-based answer checked with DeBERTa. "
+            "CNN Verification: a direct answer checked with TextCNN. "
+            "Unguarded baseline: a direct answer with no evidence check. "
+            "Guarded RAG + CNN: a source-based answer checked with a weighted DeBERTa/TextCNN probability average."
         ),
         on_change=clear_verification_state,
     )
@@ -233,6 +306,7 @@ with st.sidebar:
         "TextCNN NLI: compatible checkpoint available"
         if cnn_ready else f"TextCNN NLI: unavailable — {cnn_probe.compatibility_message}"
     )
+    ensemble_weights_valid = True
     if verifier_key in {"textcnn", "ensemble"}:
         if cnn_ready and verifier_key == "textcnn":
             st.success("Selected verifier: TextCNN only")
@@ -248,9 +322,15 @@ with st.sidebar:
                     "reviewed against their evidence."
                 )
         elif cnn_ready and verifier_key == "ensemble":
-            st.success(
-                "Selected verifier: 50% DeBERTa + 50% TextCNN probability averaging"
-            )
+            try:
+                d_weight, c_weight = settings.normalized_ensemble_weights
+            except ValueError:
+                ensemble_weights_valid = False
+                st.error("At least one ensemble weight must be greater than zero. Update .env and restart the app.")
+            else:
+                st.success(
+                    f"Selected verifier: {d_weight:.0%} DeBERTa + {c_weight:.0%} TextCNN"
+                )
             saved_metrics = load_saved_nli_benchmark()
             cnn_metric = saved_metrics.get("TextCNN (standalone)", {})
             if cnn_metric.get("accuracy") is not None:
@@ -265,18 +345,22 @@ with st.sidebar:
     else:
         st.info("Verification is disabled in the unguarded baseline.")
     st.caption(
-        "Standalone modes use one verifier. The dedicated RAG + CNN mode combines "
-        "DeBERTa and TextCNN NLI probabilities using equal 50/50 weights."
+        "The combined mode averages model probabilities before applying the thresholds. "
+        "Its default weights are experimental and have not been calibrated on labelled project claims."
     )
-    st.caption("Optimised for CPU inference")
+    used_requests = len(recent_session_requests())
+    st.caption(
+        f"Session limit: {used_requests}/{MAX_SESSION_RUNS_PER_HOUR} runs in the last hour. "
+        "This is a light per-session limit, not account-level protection."
+    )
+    st.caption("Designed for CPU inference")
 
 # Page header
 st.markdown(
-    "<div style='padding:8px 0 2px'>"
-    "<div style='font-size:12px;letter-spacing:2px;font-weight:700;color:#5f8fba'>"
-    "TRUST &amp; VERIFICATION LAYER</div>"
-    "<h1 style='margin:4px 0 2px;font-size:38px'>Satyameter</h1>"
-    "<div style='color:#8b929d;font-size:16px'>Inspect what an AI answer says, what the evidence supports, and what remains uncertain.</div>"
+    "<div style='padding:4px 0 10px'>"
+    "<div class='satyameter-eyebrow'>Trust and verification layer</div>"
+    "<h1 style='margin:0 0 5px;font-size:2.55rem;letter-spacing:-.035em'>Satyameter</h1>"
+    "<div class='satyameter-subtitle'>See what an AI answer claims, which passages support it, and what is still uncertain.</div>"
     "</div>",
     unsafe_allow_html=True,
 )
@@ -296,10 +380,12 @@ with left:
         "Your question",
         key="question_input",
         placeholder="e.g. Who discovered penicillin and when?",
-        height=92,
+        height=112,
+        max_chars=settings.max_question_chars,
         label_visibility="collapsed",
         on_change=clear_verification_state,
     )
+    st.caption(f"{len(question)}/{settings.max_question_chars} characters")
 with right:
     st.markdown("### Processing pipeline")
     if answer_mode == "Unguarded baseline":
@@ -313,7 +399,7 @@ with right:
         pipeline_lines = (
             "01&nbsp; Query rewrite<br>02&nbsp; Evidence retrieval<br>03&nbsp; RAG answer generation<br>"
             "04&nbsp; Claim extraction<br>05&nbsp; Hybrid claim evidence retrieval<br>"
-            "06&nbsp; DeBERTa + TextCNN equal hard votes<br>07&nbsp; Shared threshold decision"
+            "06&nbsp; Weighted DeBERTa + TextCNN probabilities<br>07&nbsp; Shared threshold decision"
         )
     else:
         pipeline_lines = (
@@ -325,12 +411,25 @@ with right:
         unsafe_allow_html=True,
     )
 
+session_requests = recent_session_requests()
+requests_remaining = MAX_SESSION_RUNS_PER_HOUR - len(session_requests)
+question_too_long = len(question.strip()) > settings.max_question_chars
+run_disabled = (
+    not question.strip()
+    or question_too_long
+    or requests_remaining <= 0
+    or (verifier_key in {"textcnn", "ensemble"} and not cnn_ready)
+    or (verifier_key == "ensemble" and not ensemble_weights_valid)
+)
 run_clicked = st.button(
-    "Run selected mode", type="primary",
-    disabled=(not question.strip()) or (verifier_key in {"textcnn", "ensemble"} and not cnn_ready),
+    "Run verification", type="primary",
+    disabled=run_disabled,
     width="stretch",
 )
+if requests_remaining <= 0:
+    st.warning("This browser session has reached its hourly run limit. Try again after the window resets.")
 if run_clicked:
+    record_session_request()
     try:
         with st.spinner("Running the selected Satyameter mode…"):
             started = time.perf_counter()
@@ -361,14 +460,22 @@ if run_clicked:
         st.session_state["verifier_description"] = verifier_label
         st.session_state["verifier_key"] = verifier_key
     except FileNotFoundError as exc:
-        st.error(f"Project file is missing: {exc}")
-        st.info("Check the bundled data/index folder. Rebuild the index with `python -m satyameter.cli build-index` if necessary.")
+        logger.exception("A required Satyameter project file is missing.")
+        st.error("A required project file is missing.")
+        st.info("Check that the bundled data/index and models folders are present. Rebuild the index only if it is incomplete.")
+        with st.expander("Technical details"):
+            st.code(str(exc))
     except Exception as exc:
-        st.error(f"The request could not be completed: {exc}")
-        st.info(
-            "Check that the virtual environment is active, dependencies are installed, "
-            "the configured LLM service is running, and the API key is present in .env when using Groq."
-        )
+        logger.exception("Satyameter could not complete a request.")
+        message = str(exc).lower()
+        if "rate limit" in message or "ratelimit" in message:
+            st.error("The language-model service has reached its current rate limit. Wait a little and try again.")
+        elif "groq" in message and ("api key" in message or "authentication" in message):
+            st.error("The Groq key is missing or was not accepted. Check the app secrets or your local .env file.")
+        else:
+            st.error("Satyameter could not complete this request. Check the setup and try again.")
+        with st.expander("Technical details"):
+            st.code(str(exc)[:1200])
 
 if "answer" in st.session_state:
     answer = st.session_state["answer"]
@@ -382,7 +489,8 @@ if "answer" in st.session_state:
             st.write(answer.question)
             st.caption("Rewritten retrieval query")
             st.info(answer.rewritten_query)
-    st.info(answer.answer or "(The language model returned an empty answer.)")
+    with st.container(border=True):
+        st.markdown(answer.answer or "(The language model returned an empty answer.)")
 
     if original is None:
         st.info(
@@ -396,7 +504,7 @@ if "answer" in st.session_state:
         )
         st.markdown("### Verification overview")
         m1, m2, m3, m4 = st.columns(4)
-        score_label = "50/50 evidence support" if verifier_key == "ensemble" else "Evidence-grounded score"
+        score_label = "Ensemble-supported claims" if verifier_key == "ensemble" else "Evidence-grounded score"
         m1.metric(score_label, percent(result.faithfulness))
         m2.metric("Contradicted claims", percent(result.contradiction_rate))
         m3.metric("Decidable claims", percent(result.coverage))
@@ -404,7 +512,7 @@ if "answer" in st.session_state:
 
         if result.faithfulness is not None:
             score_text = (
-                "Average support rate: RAG/DeBERTa 50% + CNN/TextCNN 50%"
+                "Share of claims supported by the combined verifier"
                 if verifier_key == "ensemble"
                 else "Share of answer claims supported by retrieved evidence"
             )
@@ -414,11 +522,11 @@ if "answer" in st.session_state:
                 and result.deberta_support_rate is not None
                 and result.textcnn_support_rate is not None
             ):
-                deberta_part = 0.5 * result.deberta_support_rate
-                textcnn_part = 0.5 * result.textcnn_support_rate
                 st.caption(
-                    f"RAG (DeBERTa): {result.deberta_support_rate:.1%} × 50% = {deberta_part:.1%}  +  "
-                    f"CNN (TextCNN): {result.textcnn_support_rate:.1%} × 50% = {textcnn_part:.1%}"
+                    f"Component support rates: DeBERTa {result.deberta_support_rate:.1%} · "
+                    f"TextCNN {result.textcnn_support_rate:.1%}. "
+                    f"The combined decision uses {result.ensemble_deberta_weight:.0%}/"
+                    f"{result.ensemble_textcnn_weight:.0%} averaged probabilities."
                 )
 
         st.markdown("### Claim-level assessment")
@@ -430,6 +538,11 @@ if "answer" in st.session_state:
                     render_verdict(
                         verdict, st.session_state.get("verifier_description", "Selected verifier")
                     )
+                    if verdict.status is Status.NOT_FOUND:
+                        st.caption(
+                            "The current knowledge base did not provide enough evidence for this claim. "
+                            "That does not mean the claim is false."
+                        )
 
     st.markdown("### Retrieved sources")
     if answer.hits:
@@ -437,7 +550,9 @@ if "answer" in st.session_state:
             chunk = hit.chunk
             with st.expander(f"[{i}] {chunk.doc_title} — {chunk.section}  |  similarity {hit.score:.3f}"):
                 st.write(chunk.text)
-                st.markdown(f"[Open source article]({chunk.url})")
+                source_url = safe_source_url(chunk.url)
+                if source_url:
+                    st.markdown(f"[Open source article]({source_url})")
     elif original is not None and st.session_state.get("mode") == "CNN Verification":
         st.caption(
             "No question-level RAG passages were supplied during generation. "
@@ -488,10 +603,15 @@ with st.expander("Recent local run history"):
                         "Runtime (s)": (
                             f"{row['total_elapsed_s']:.1f}" if row.get("total_elapsed_s") is not None else "—"
                         ),
+                        "Ensemble weights": (
+                            f"{row['ensemble_deberta_weight']:.0%}/{row['ensemble_textcnn_weight']:.0%}"
+                            if row.get("ensemble_deberta_weight") is not None
+                            and row.get("ensemble_textcnn_weight") is not None else "—"
+                        ),
                         "Question": row["question"],
                         "Grounded score": percent(row["faithfulness"]),
                         "Claims assessed": (
-                            len(SQLiteStore(settings.history_path).claims_for_run(row["run_id"]))
+                            row.get("claim_count", 0)
                             if row.get("verifier_model")
                             else ("Not run" if row.get("mode") == "Unguarded baseline" and row.get("faithfulness") is None
                                   else "Not recorded")
@@ -503,12 +623,23 @@ with st.expander("Recent local run history"):
                 hide_index=True,
             )
         else:
-            st.caption("Completed runs will appear here. History is stored locally in data/history.sqlite.")
+            st.caption("Completed runs appear here. On Streamlit Community Cloud, local history may reset when the app restarts or is redeployed.")
     except Exception as exc:
         st.caption(f"History is not available: {exc}")
 
+with st.expander("About this project and its limits"):
+    st.write(
+        "Satyameter searches a curated, English-language Wikipedia collection. It does not search "
+        "the whole web, and its knowledge base is not updated automatically. A claim marked "
+        "Not Found may still be true; the supplied passages may simply not say enough."
+    )
+    st.write(
+        "The TextCNN benchmark is lower than the DeBERTa benchmark in the supplied MNLI comparison. "
+        "The combined mode is kept as an experiment, not as proof that combining the models improves accuracy."
+    )
+
 st.divider()
 st.caption(
-    "Satyameter is an academic research prototype. It provides evidence-based decision support; "
-    "users should inspect the cited passages and independently validate important claims."
+    "Satyameter is an academic project. Check the cited passages before relying on an important claim. "
+    "The local history database may be cleared by a Streamlit Cloud restart or redeployment."
 )

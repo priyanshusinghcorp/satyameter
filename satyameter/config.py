@@ -1,7 +1,8 @@
-"""Central configuration. Paths and model names live here, nowhere else."""
+"""Project settings and paths used by the app, CLI and evaluation tools."""
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,10 +20,17 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+        return value if math.isfinite(value) and value >= 0 else default
+    except (TypeError, ValueError):
+        return default
+
 
 @dataclass(frozen=True)
 class Settings:
-    # Paths
+    # Project folders
     root: Path = ROOT
     raw_dir: Path = ROOT / "data" / "raw"
     index_dir: Path = ROOT / "data" / "index"
@@ -51,10 +59,23 @@ class Settings:
     max_evidence: int = field(default_factory=lambda: _env_int("MAX_EVIDENCE", 8))
     nli_max_length: int = field(default_factory=lambda: _env_int("NLI_MAX_LENGTH", 384))
     cpu_threads: int = field(default_factory=lambda: _env_int("CPU_THREADS", 2))
+    max_question_chars: int = field(
+        default_factory=lambda: _env_int("MAX_QUESTION_CHARS", 1200)
+    )
     textcnn_checkpoint: Path = ROOT / "models" / "textcnn_nli.pt"
     textcnn_vocab: Path = ROOT / "models" / "textcnn_vocab.json"
-    # LLM backend. Groq is the practical default for this CPU-only 8 GB laptop;
-    # Ollama is provided as an optional local alternative.
+
+    # The current combined mode starts at 50/50. These values can be changed
+    # after testing on a labelled Satyameter set; they are not tuned defaults.
+    ensemble_deberta_weight: float = field(
+        default_factory=lambda: _env_float("ENSEMBLE_DEBERTA_WEIGHT", 0.5)
+    )
+    ensemble_textcnn_weight: float = field(
+        default_factory=lambda: _env_float("ENSEMBLE_TEXTCNN_WEIGHT", 0.5)
+    )
+
+    # Groq is the default because the language model runs online and the
+    # embedding and NLI models run locally. Ollama is an optional alternative.
     llm_backend: str = field(
         default_factory=lambda: os.getenv("LLM_BACKEND", "groq").strip().lower()
     )
@@ -70,8 +91,23 @@ class Settings:
     ollama_base_url: str = field(
         default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     )
-    ollama_timeout_s: int = field(default_factory=lambda: _env_int("OLLAMA_TIMEOUT_S", 180))
+    ollama_timeout_s: int = field(
+        default_factory=lambda: _env_int("OLLAMA_TIMEOUT_S", 180)
+    )
 
+    @property
+    def normalized_ensemble_weights(self) -> tuple[float, float]:
+        """Return safe probability weights, or explain an invalid zero/zero pair."""
+        weights = (self.ensemble_deberta_weight, self.ensemble_textcnn_weight)
+        if any(not math.isfinite(weight) or weight < 0 for weight in weights):
+            raise ValueError("Ensemble weights must be finite, non-negative numbers.")
+        scale = max(weights)
+        if scale <= 0:
+            raise ValueError("At least one ensemble weight must be greater than zero.")
+        deberta = self.ensemble_deberta_weight / scale
+        textcnn = self.ensemble_textcnn_weight / scale
+        total = deberta + textcnn
+        return deberta / total, textcnn / total
 
 
 def get_settings() -> Settings:

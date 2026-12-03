@@ -1,185 +1,142 @@
 # Satyameter
 
-**An AI fact-verification and hallucination guardrail engine**
+**An evidence-first AI answer checker.**
 
-Satyameter improves a user query for retrieval, retrieves passages from a curated
-Wikipedia-based knowledge base, generates an evidence-grounded answer, decomposes it
-into factual claims, and checks each claim against retrieved passages using Natural
-Language Inference (NLI). It presents the answer, sources, claim-level status and an
-aggregate evidence-grounded score in a Streamlit dashboard.
+Satyameter retrieves passages from a small Wikipedia knowledge base, asks an LLM to write an answer from that evidence, breaks the answer into factual claims, and checks those claims with Natural Language Inference (NLI). The dashboard shows the answer, sources, claim-level decisions, and an evidence-support score.
 
-> **Important:** Supported means the retrieved passage entails the claim. Contradicted
-> means the NLI model detects conflicting evidence. Not Found means adequate support was
-> not located. Not Found is not proof of falsity, and the Faithfulness Score measures
-> evidence support—not absolute truth.
+> **Please read this before using the score:** `SUPPORTED` means that the retrieved passage gives evidence for the claim. `CONTRADICTED` means the verifier found strong conflicting evidence. `NOT FOUND` means the knowledge base did not provide enough support. `NOT FOUND` does not mean the claim is false. The score measures evidence support, not absolute truth.
 
-## Current implementation
+## Quick start
 
-- Query rewriting using the configured LLM, preserving the question's entities, dates,
-  numbers and constraints.
-- Sentence-Transformer embeddings (`all-MiniLM-L6-v2`) and a FAISS inner-product index.
-- Retrieval-Augmented Generation with numbered source passages.
-- Pluggable LLM clients: Groq (recommended default for an 8 GB CPU-only laptop) and
-  optional local Ollama.
-- Atomic claim extraction and DeBERTa-v3 NLI classification.
-- Standalone DeBERTa and TextCNN verifiers, plus a dedicated 50/50 DeBERTa + TextCNN probability-averaging verifier for Guarded RAG + CNN.
-- Supported / Contradicted / Not Found verdicts, with adjustable thresholds.
-- SQLite response caching and local run/claim history.
-- Streamlit dashboard, CLI tools and pytest suite.
+You need **Python 3.12** and a Groq API key. The corpus, FAISS index, and TextCNN model files are already included.
 
-## Architecture
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv
+
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+
+# macOS / Linux
+source .venv/bin/activate
+
+# 2. Install the project
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+
+# 3. Create your local settings file
+# Windows PowerShell: Copy-Item .env.example .env
+# macOS / Linux:     cp .env.example .env
+
+# 4. Add GROQ_API_KEY to .env, then check the setup
+python -m satyameter.cli doctor
+
+# 5. Start the dashboard
+python -m streamlit run app/streamlit_app.py
+```
+
+Open the local URL printed by Streamlit. The first launch downloads the embedding and DeBERTa model weights, so it needs an Internet connection and some disk space. On Windows, you can also run the included `setup_windows.ps1` script, then start the app with `run_app.bat`.
+
+## Deploy on Streamlit Community Cloud
+
+1. Extract this ZIP into a new folder. The files inside the ZIP are already arranged as the repository root.
+2. Create a GitHub repository and upload the contents of this folder. Keep the `app`, `satyameter`, `data`, `models`, `docs`, and `tests` folders at the top level.
+3. In Streamlit Community Cloud, connect the repository, set **Main file path** to `app/streamlit_app.py`, and choose Python 3.12 in Advanced settings if a version needs to be selected.
+4. Open the app's **Settings → Secrets** and add your key in TOML format:
+
+   ```toml
+   GROQ_API_KEY = "your_groq_api_key"
+   ```
+
+5. Deploy. Streamlit installs the packages from `requirements.txt`.
+
+Do not upload `.env` or `.streamlit/secrets.toml`, and never put an API key in Python code or GitHub. The included `.gitignore` already excludes these files. The app is public unless you restrict access in Streamlit Cloud. Its ten-runs-per-hour limit is only a light per-browser-session safeguard, not a security boundary or a reliable account-wide quota. Set usage limits in your Groq account as well.
+
+The deployed app uses local SQLite files for response cache and run history. Streamlit Community Cloud storage can be cleared when the app restarts or is redeployed, so do not treat that history as permanent storage.
+
+## What the app does
+
+```mermaid
+flowchart TD
+    A[Question] --> B[Optional query rewrite]
+    B --> C[Sentence Transformer embeddings]
+    C --> D[FAISS retrieval]
+    D --> E[Evidence-grounded answer generation]
+    E --> F[Atomic claim extraction]
+    F --> G[Hybrid claim evidence retrieval]
+    G --> H[NLI verification]
+    H --> I[Claim decisions, passages and summary]
+    J[Unguarded baseline] --> K[Direct LLM answer]
+```
+
+Claim-level retrieval combines semantic search with a cached inverted keyword index. It gives useful weight to names, dates, and numbers, and can add a nearby passage from the same article section when a fact crosses a chunk boundary. Keyword matching only finds candidate passages; the selected NLI model still makes the final decision.
+
+### Four experiment modes
+
+| Mode | Answer generation | Claim verifier |
+|---|---|---|
+| **Guarded RAG** | RAG with retrieved passages | DeBERTa only |
+| **CNN Verification** | Direct LLM answer, without RAG context | TextCNN only, after claim-level retrieval |
+| **Unguarded baseline** | Direct LLM answer | No claim extraction or verification in the production run |
+| **Guarded RAG + CNN** | RAG with retrieved passages | Weighted average of DeBERTa and TextCNN probabilities |
+
+The combined mode starts with **50% DeBERTa and 50% TextCNN**. The weights can be changed using `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` in `.env`; the application normalises them automatically. This is an experimental setting, not a tuned or proven improvement. The headline score in this mode is based on the actual combined claim decisions. Individual DeBERTa and TextCNN support rates are shown separately for comparison.
+
+The shared starting thresholds for verified modes are:
+
+- Support: `0.55`
+- Contradiction: `0.90`
+- Maximum entailment allowed for a contradiction decision: `0.20`
+
+These are provisional values. They have not been calibrated on a sufficiently large, independently labelled Satyameter dataset.
+
+## Project structure
 
 ```text
-User question
-   |
-   v
-Prompt rewriter --------------------> rewritten retrieval query
-   |                                         |
-   |                                         v
-   |                                  Sentence-Transformer
-   |                                         |
-   |                                         v
-   |                                     FAISS index
-   |                                         |
-   +-----------------------------------------+
-                                             |
-                                      top-k evidence
-                                             |
-                                             v
-                                   LLM answer generation
-                                             |
-                                             v
-                                      Claim extraction
-                                             |
-                                             v
-                                    Per-claim retrieval
-                                             |
-                 +---------------------------+---------------------------+
-                 |                           |                           |
-           RAG-only mode                CNN-only mode             RAG + CNN mode
-           DeBERTa only                 TextCNN only              DeBERTa + TextCNN
-                                                                     50% / 50%
-                                                                     probability average
-                                                                     + shared
-                                                                     thresholds
-                 |                           |                           |
-                 +---------------------------+---------------------------+
-                                             |
-                                             v
-                         Dashboard + score + citations + SQLite history
-
-Unguarded baseline: direct LLM answer only; no retrieval or verification.
+.
+├── app/                  # Streamlit dashboard
+├── data/
+│   ├── raw/               # 59 retained Wikipedia source articles
+│   ├── index/             # Prebuilt FAISS index and chunk metadata
+│   └── eval/              # Test questions and human-review CSV files
+├── docs/                  # Setup, evaluation and implementation notes
+├── models/                # TextCNN checkpoint, vocabulary and benchmark snapshot
+├── satyameter/
+│   ├── evaluation/        # Four-mode evaluation and scoring
+│   ├── generation/        # RAG answer generation
+│   ├── ingestion/         # Article loading and chunking
+│   ├── llm/               # Groq, Ollama and response cache
+│   ├── retrieval/         # Embeddings and FAISS search
+│   └── verification/      # Claim extraction and NLI models
+├── scripts/               # Model training and diagnostics
+├── tests/                 # Automated tests
+├── requirements.txt
+└── requirements-dev.txt
 ```
 
+## Evaluation: what has and has not been measured
 
-## Four application modes
+The bundled `data/eval/questions.csv` has 24 questions: 16 in-corpus, 5 false-premise, and 3 out-of-corpus questions. It is a small project test set, not enough to establish broad accuracy.
 
-The left sidebar exposes four independent experiment modes:
+`data/eval/claims_to_label.csv` contains 316 claims with blank `human_ok` labels. They are **not ground truth**. The four-mode evaluation creates a separate `claims_to_label_four_modes.csv`, so the original file is left alone:
 
-1. **Guarded RAG** — RAG answer generation followed by DeBERTa NLI verification only.
-2. **CNN Verification** — direct LLM generation without RAG context, followed by claim-level evidence retrieval and TextCNN verification only.
-3. **Unguarded baseline** — direct LLM answer only, with no retrieval, claim extraction or verification. No faithfulness score is reported for this mode.
-4. **Guarded RAG + CNN** — RAG answer generation followed by an equal 50/50 average of DeBERTa and TextCNN probabilities. For example, 93% DeBERTa entailment and 40% TextCNN entailment combine to 66.5%. The support and contradiction thresholds are then applied to the averaged scores.
-
-For each claim, the combined verifier averages the entailment, contradiction and neutral probabilities from both models using 50% from each model. The shared thresholds are applied to these averaged scores. The combined overview score is also the average of the two models’ supported-claim rates. A run-level percentage is not a measure of absolute truth and should be checked against independently human-labelled claims.
-
-The **Recent local run history** records the experiment mode, generation model, verifier, shared thresholds and run timestamp. Timestamps are displayed in India Standard Time (IST), while SQLite retains UTC values. The unguarded baseline has no verification score, and older rows without verifier metadata remain marked as not recorded.
-
-### Optional: retrain the TextCNN model
-
-The compatible TextCNN checkpoint and vocabulary are included in this full release archive. Both CNN-related modes are enabled only when the checkpoint and vocabulary pass compatibility checks. To retrain the model, use the optional training instructions in `docs/TEXTCNN_SETUP.md`.
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-cnn-training.txt
-.\.venv\Scripts\python.exe scripts\train_textcnn.py --max-train-samples 40000 --max-val-samples 3000 --epochs 4 --max-length 256
-.\.venv\Scripts\python.exe scripts\evaluate_nli_models.py --max-val-samples 3000
-.\.venv\Scripts\python.exe -m satyameter.cli doctor
+```bash
+python -m satyameter.cli eval-run
 ```
 
-If you retrain the model, restart Streamlit afterward. The sidebar enables **CNN Verification** and **Guarded RAG + CNN** only when both the checkpoint and vocabulary pass compatibility checks. Until then, the CNN option remains visible but disabled, and DeBERTa modes continue to work. The two models have separate performance characteristics; do not assume TextCNN is more accurate without evaluating it on labelled Satyameter examples.
+Review each claim against an independent reliable source. Enter `1` for correct, `0` for materially incorrect, and leave unreviewed or undecidable claims blank. Do not use Satyameter's own verdict as the label. Then calculate the report:
 
-## Hardware guidance
-
-The project is configured for CPU inference with a low thread count. The embedding and
-NLI models run locally; the recommended default LLM backend is Groq because running a
-larger generative model together with the NLI model can be slow on an entry-level dual-core
-CPU with 8 GB RAM. Ollama is available as an optional local backend, but local generation
-will be slower and should use a small model such as `llama3.2:1b` on this machine.
-
-## Windows 11 setup
-
-Use 64-bit **Python 3.12**. Open PowerShell in the extracted project folder.
-
-1. Run the setup script:
-
-   ```powershell
-   Set-ExecutionPolicy -Scope Process Bypass
-   .\setup_windows.ps1
-   ```
-
-2. Open `.env` and add your own Groq API key:
-
-   ```dotenv
-   LLM_BACKEND=groq
-   GROQ_API_KEY=your_actual_key_here
-   GROQ_MODEL=openai/gpt-oss-20b
-   GROQ_REASONING_EFFORT=low
-   ```
-
-   Never upload `.env`, share the API key, or commit it to Git. The ZIP intentionally
-   excludes `.env` and the Git metadata. Copy your previous `.env` into this project folder
-   if you already configured Groq. To retain your existing Git history, copy the ZIP contents
-   into your existing repository while preserving its `.git` directory and `.env`; otherwise
-   initialise a new repository with `git init`.
-
-3. Check the setup:
-
-   ```powershell
-   .\.venv\Scripts\python.exe -m satyameter.cli doctor
-   ```
-
-4. Start the dashboard:
-
-   ```powershell
-   .\run_app.bat
-   ```
-
-   Or run directly:
-
-   ```powershell
-   .\.venv\Scripts\python.exe -m streamlit run app/streamlit_app.py
-   ```
-
-The prebuilt corpus and FAISS index are included, so downloading Wikipedia or rebuilding
-the index is not required for the first run. See `docs/FINAL_PROJECT_AUDIT.md` for the final
-release findings, known limitations and acceptance checklist. The first model use downloads the embedding
-and NLI model weights from Hugging Face and therefore needs Internet access and disk space.
-
-## Optional local LLM with Ollama
-
-Install Ollama, then in a terminal run:
-
-```powershell
-ollama pull llama3.2:1b
+```bash
+python -m satyameter.cli eval-score
 ```
 
-Edit `.env`:
+The included `models/nli_comparison.json` is a saved standalone MNLI benchmark snapshot on 3,000 mismatched-validation examples: 90.60% accuracy for DeBERTa and 46.77% for TextCNN. These numbers are **not** end-to-end Satyameter accuracy and do not establish that the ensemble improves either model. A proper comparison needs human-labelled claims, a development/test split, and enough examples in each class.
 
-```dotenv
-LLM_BACKEND=ollama
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.2:1b
-OLLAMA_TIMEOUT_S=180
-```
+More detail is in [`data/eval/README.md`](data/eval/README.md).
 
-Start the Ollama service before launching Satyameter. The local backend does not require a
-Groq key. Performance depends on CPU, memory and model quantisation.
+## Useful commands
 
-## CLI commands
-
-Run commands from the project root with the virtual environment active:
-
-```powershell
+```bash
 python -m satyameter.cli doctor
 python -m satyameter.cli check-llm
 python -m satyameter.cli search "Who discovered penicillin?"
@@ -190,77 +147,28 @@ python -m satyameter.cli eval-score
 pytest -q
 ```
 
-Optional corpus maintenance:
+Only run `fetch` and `build-index` when you intentionally change the corpus or embedding model. The shipped FAISS index must stay paired with its chunk metadata and the embedding model used to build it.
 
-```powershell
-python -m satyameter.cli fetch
-python -m satyameter.cli build-index
+## Optional local LLM
+
+Groq is the default because it avoids running a large text-generation model on a small CPU-only laptop. Ollama is available as an alternative. Install Ollama separately, pull a small model, then set these values in `.env`:
+
+```dotenv
+LLM_BACKEND=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.2:1b
+OLLAMA_TIMEOUT_S=180
 ```
 
-Only rebuild the FAISS index if the corpus or embedding model changes. The configured
-embedding model must match the model used to build the index; the application checks this.
+The embedding and NLI models still run locally. The first run needs Internet access to download their weights. The local backend does not need a Groq API key.
 
-## Evaluation data
+## Limits and responsible use
 
-The supplied `data/eval/claims_to_label.csv` contains 316 older generated claim records with blank
-`human_ok` values. These are not human-labelled ground truth. The current four-mode evaluation
-creates a separate `data/eval/claims_to_label_four_modes.csv` file so the legacy file and any
-existing labels are preserved. Review each generated claim independently before running
-`eval-score`. The full procedure and metric interpretation are in
-[`data/eval/README.md`](data/eval/README.md).
+- The bundled knowledge base contains **59 English Wikipedia articles** (4,967 indexed chunks in the supplied snapshot). It is not a search of the whole Internet and does not update itself.
+- A true statement may be marked `NOT FOUND` if the retained passages do not state it clearly. A verifier can also make mistakes.
+- The TextCNN benchmark is considerably lower than the supplied DeBERTa benchmark. Keep CNN results and the combined mode experimental until a labelled project-specific evaluation supports a different conclusion.
+- The claim extractor is LLM-assisted. Review important claims and their source passages instead of treating generated claim lists as complete or authoritative.
+- Do not use the system as the only basis for medical, legal, financial, safety, or other high-impact decisions.
+- SQLite history and cache are local convenience features, not a durable hosted database.
 
-The four-mode runner applies the same question set to Guarded RAG, CNN Verification, Unguarded
-Baseline and Guarded RAG + CNN. For the pure baseline, claims are extracted after generation only
-to create a manual-review sheet; no retrieval or verifier is called as part of that mode. The
-final report calculates factual accuracy only from the `human_ok` labels. Verifier precision,
-recall and F1 are reported only for modes that actually run a verifier. The `eval-run` command
-protects an existing four-mode CSV from accidental overwriting unless `--force` is used.
-
-## Project structure
-
-```text
-satyameter/
-├── app/                      # Streamlit dashboard
-├── data/
-│   ├── raw/                  # Curated source articles
-│   ├── index/                # Prebuilt FAISS index and chunk metadata
-│   └── eval/                 # Questions and claim evaluation CSV
-├── satyameter/
-│   ├── evaluation/           # Evaluation generation and scoring
-│   ├── generation/           # RAG answer generation
-│   ├── ingestion/            # Wikipedia ingestion and chunking
-│   ├── llm/                  # Groq, Ollama and response cache
-│   ├── retrieval/             # Sentence-Transformer and FAISS
-│   ├── verification/         # Claim extraction and NLI
-│   ├── rewriter.py            # Conservative query rewriting
-│   ├── storage.py             # SQLite run and claim history
-│   ├── config.py              # Central configuration
-│   └── pipeline.py            # End-to-end orchestration
-├── scripts/train_textcnn.py   # MNLI training script for the TextCNN verifier
-├── scripts/evaluate_nli_models.py # Compare TextCNN and DeBERTa independently
-├── docs/TEXTCNN_SETUP.md      # Standalone CNN training instructions
-├── tests/                     # Automated unit tests
-├── setup_windows.ps1
-├── run_app.bat
-└── requirements.txt
-```
-
-## Testing
-
-```powershell
-pytest -q
-```
-
-The test suite uses fake LLM, embedder and NLI objects for most unit tests, so it does not
-need API calls or model downloads. The FAISS integration test runs when `faiss-cpu` is
-installed.
-
-## Data attribution
-
-The included source article text was retrieved from Wikipedia. Source titles and URLs are
-retained in the article JSON files and chunk metadata. See [`data/CORPUS_ATTRIBUTION.md`](data/CORPUS_ATTRIBUTION.md)
-for attribution and license notes.
-
-## Claim-level evidence retrieval
-
-Claim-level evidence retrieval combines semantic search with a lexical pass that protects exact dates, names and numbers. Nearby chunks from the same article section can be included as context when facts span chunk boundaries. NLI still determines the final verdict.
+The source-article list and reuse notes are in [`data/CORPUS_ATTRIBUTION.md`](data/CORPUS_ATTRIBUTION.md). The Wikipedia text retains its upstream licensing and attribution requirements. No blanket software licence is added to this bundle; choose one deliberately before inviting third-party reuse of the code or data.
