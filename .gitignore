@@ -1,0 +1,16 @@
+.venv/
+.env
+.env.backup
+__pycache__/
+*.pyc
+.pytest_cache/
+data/cache.sqlite
+data/history.sqlite
+data/eval/results.md
+# Locally trained TextCNN weights (re-create with scripts/train_textcnn.py)
+models/*.pt
+models/textcnn_vocab.json
+# Generated four-mode evaluation outputs (may contain human labels)
+data/eval/claims_to_label_four_modes.csv
+data/eval/results_four_modes.md
+data/eval/four_mode_accuracy.svg
