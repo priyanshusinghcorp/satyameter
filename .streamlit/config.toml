@@ -1,0 +1,31 @@
+# The app menu keeps the System, Light and Dark choices available.
+# Palette: one indigo accent on cool slate neutrals.
+[client]
+toolbarMode = "auto"
+
+[theme]
+base = "light"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Space Grotesk:https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap"
+baseRadius = "0.6rem"
+showSidebarBorder = true
+
+[theme.light]
+primaryColor = "#4054B2"
+backgroundColor = "#F7F8FA"
+secondaryBackgroundColor = "#EEF0F5"
+textColor = "#1B1F2A"
+borderColor = "#DCE0E8"
+
+[theme.dark]
+primaryColor = "#8496EE"
+backgroundColor = "#11141B"
+secondaryBackgroundColor = "#1A1E28"
+textColor = "#E6E8EE"
+borderColor = "#2C3240"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

@@ -1,0 +1,3 @@
+# Install the project's normal requirements first, then this file.
+# MNLI download and preprocessing for TextCNN training.
+datasets>=2.19,<4
