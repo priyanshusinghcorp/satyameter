@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -47,8 +48,6 @@ from satyameter.verification.verifier import (
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
-MAX_SESSION_RUNS_PER_HOUR = 10
-SESSION_WINDOW_SECONDS = 60 * 60
 
 PALETTES = {
     "light": {"accent": "#4054B2", "danger": "#C53030", "muted": "#8A90A0", "track": "rgba(27,31,42,.08)"},
@@ -118,6 +117,12 @@ st.markdown(
                  align-items: center; font-size: .78rem; margin: .35rem 0 .5rem; max-width: 26rem;}}
     .sm-scores .track {{height: .35rem; border-radius: 999px; background: {PALETTE['track']}; overflow: hidden;}}
     .sm-scores .fill {{height: 100%; border-radius: 999px;}}
+    [data-testid="InputInstructions"] {{display: none;}}
+    [data-testid="stForm"] {{border: none; padding: 0;}}
+    [data-testid="stMetric"]:has(.sm-primary-metric) {{border-color: {PALETTE['accent']}66;}}
+    .sm-formula {{font-size: .85rem; opacity: .8; margin-top: .25rem;}}
+    .sm-formula b {{color: {PALETTE['accent']};}}
+    .sm-footer {{text-align: center; font-size: .82rem; opacity: .65; padding: 2rem 0 .5rem;}}
     </style>
     """,
     unsafe_allow_html=True,
@@ -188,21 +193,6 @@ def sync_example_question() -> None:
 def reset_thresholds() -> None:
     for key, value in THRESHOLD_KEYS.items():
         st.session_state[key] = value
-
-
-def recent_session_requests() -> list[float]:
-    """Return this browser session's run times from the last hour."""
-    now = time.time()
-    history = st.session_state.get("request_history", [])
-    history = [stamp for stamp in history if now - stamp < SESSION_WINDOW_SECONDS]
-    st.session_state["request_history"] = history
-    return history
-
-
-def record_session_request() -> None:
-    history = recent_session_requests()
-    history.append(time.time())
-    st.session_state["request_history"] = history
 
 
 # --- Formatting helpers ----------------------------------------------------
@@ -298,6 +288,26 @@ def llm_key_missing() -> bool:
 
 # --- Rendering -------------------------------------------------------------
 
+def ensemble_shares(result) -> tuple[float, float]:
+    """Normalise the configured ensemble weights so they add up to 100%."""
+    d, c = float(result.ensemble_deberta_weight), float(result.ensemble_textcnn_weight)
+    total = d + c
+    return (0.5, 0.5) if total <= 0 else (d / total, c / total)
+
+
+def render_ensemble_formula(result) -> None:
+    d_share, c_share = ensemble_shares(result)
+    d_part = result.deberta_support_rate * d_share
+    c_part = result.textcnn_support_rate * c_share
+    st.markdown(
+        "<div class='sm-formula'>"
+        f"Guarded RAG (DeBERTa) {result.deberta_support_rate:.0%} × {d_share:.0%} = {d_part:.1%} &nbsp;+&nbsp; "
+        f"CNN (TextCNN) {result.textcnn_support_rate:.0%} × {c_share:.0%} = {c_part:.1%} "
+        f"&nbsp;→&nbsp; <b>{d_part + c_part:.1%}</b></div>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_meter(result, verifier_key: str | None) -> None:
     counts = {status: 0 for status in Status}
     for verdict in result.verdicts:
@@ -311,14 +321,8 @@ def render_meter(result, verifier_key: str | None) -> None:
         f"<span><i style='background:{STATUS_META[s]['color']}'></i>{STATUS_META[s]['label']} · {counts[s]}</span>"
         for s in (Status.SUPPORTED, Status.CONTRADICTED, Status.NOT_FOUND)
     )
-    caption = (
-        f"{result.ensemble_deberta_weight:.0%} DeBERTa + {result.ensemble_textcnn_weight:.0%} TextCNN support rate"
-        if verifier_key == "ensemble" else "of answer claims are supported by retrieved evidence"
-    )
     st.markdown(
         "<div class='sm-meter'>"
-        f"<div class='sm-meter-score'>{percent(result.faithfulness)}</div>"
-        f"<div class='sm-meter-caption'>{html.escape(caption)}</div>"
         f"<div class='sm-bar' role='img' aria-label='Claim distribution'>{segments}</div>"
         f"<div class='sm-legend'>{legend}</div></div>",
         unsafe_allow_html=True,
@@ -504,13 +508,6 @@ with st.sidebar:
             d_weight, c_weight = settings.normalized_ensemble_weights
             st.caption(f"Ensemble weights · {d_weight:.0%} DeBERTa / {c_weight:.0%} TextCNN")
 
-    used_requests = len(recent_session_requests())
-    st.progress(
-        min(1.0, used_requests / MAX_SESSION_RUNS_PER_HOUR),
-        text=f"{used_requests}/{MAX_SESSION_RUNS_PER_HOUR} runs this hour",
-    )
-    st.caption("A light per-session limit · CPU inference")
-
 # --- Header & question -----------------------------------------------------
 
 st.markdown(
@@ -535,42 +532,29 @@ left, right = st.columns([2.2, 1], gap="large")
 with left:
     with st.container(border=True):
         st.markdown("##### Ask a factual question")
-        question = st.text_area(
-            "Your question",
-            key="question_input",
-            placeholder="e.g. Who discovered penicillin and when?",
-            height=110,
-            max_chars=settings.max_question_chars,
-            label_visibility="collapsed",
-            on_change=clear_verification_state,
-        )
-        st.pills(
-            "Try an example", EXAMPLES, key="example_choice",
-            on_change=sync_example_question,
-        )
-
-        session_requests = recent_session_requests()
-        requests_remaining = MAX_SESSION_RUNS_PER_HOUR - len(session_requests)
-        question_too_long = len(question.strip()) > settings.max_question_chars
         cnn_blocked = verifier_key in {"textcnn", "ensemble"} and not cnn_ready
-        run_disabled = (
-            not question.strip()
-            or question_too_long
-            or requests_remaining <= 0
-            or cnn_blocked
-            or (verifier_key == "ensemble" and not ensemble_weights_valid)
-        )
-        button_col, count_col = st.columns([3, 1], vertical_alignment="center")
-        with button_col:
-            run_clicked = st.button(
+        run_disabled = cnn_blocked or (verifier_key == "ensemble" and not ensemble_weights_valid)
+        # A form lets a single Enter key press submit the question.
+        with st.form("question_form", clear_on_submit=False, enter_to_submit=True, border=False):
+            question = st.text_input(
+                "Your question",
+                key="question_input",
+                placeholder="e.g. Who discovered penicillin and when? — press Enter to run",
+                max_chars=settings.max_question_chars,
+                label_visibility="collapsed",
+            )
+            run_clicked = st.form_submit_button(
                 "Run verification" if run_verification else "Generate answer",
                 type="primary", disabled=run_disabled, width="stretch",
                 icon=":material/play_arrow:",
             )
-        with count_col:
-            st.caption(f"{len(question)}/{settings.max_question_chars} characters")
-        if requests_remaining <= 0:
-            st.warning("This session reached its hourly run limit. Try again after the window resets.")
+        st.pills(
+            "Try an example", EXAMPLES, key="example_choice",
+            on_change=sync_example_question,
+        )
+        if run_clicked and not question.strip():
+            st.warning("Type a question first.")
+            run_clicked = False
         if cnn_blocked:
             st.error("CNN modes need a compatible TextCNN checkpoint in the models folder.")
         if verifier_key == "ensemble" and not ensemble_weights_valid:
@@ -589,7 +573,7 @@ with right:
 # --- Run -------------------------------------------------------------------
 
 if run_clicked:
-    record_session_request()
+    clear_verification_state()
     with st.status("Running Satyameter…", expanded=True) as run_status:
         try:
             started = time.perf_counter()
@@ -635,8 +619,8 @@ if run_clicked:
         except Exception as exc:
             logger.exception("Satyameter could not complete a request.")
             message = str(exc).lower()
-            if "rate limit" in message or "ratelimit" in message:
-                label = "The language-model service hit its rate limit — wait a little and retry"
+            if any(term in message for term in ("rate limit", "ratelimit", "rate_limit", "429", "quota")):
+                label = "Limit reached — the Groq API limit was hit. Please wait a moment and try again."
             elif "api key" in message or "authentication" in message or "401" in message:
                 label = "The Groq key is missing or was not accepted"
             else:
@@ -655,42 +639,41 @@ if "answer" in st.session_state:
     st.space("medium")
     result = rethreshold(original, thresholds) if original is not None else None
 
-    answer_col, meter_col = st.columns([2.2, 1], gap="large")
-    with answer_col:
-        with st.container(border=True):
-            st.markdown("##### Generated answer")
-            st.markdown(answer.answer or "_The language model returned an empty answer._")
-            if answer.rewritten_query:
-                with st.expander("Inspect prompt rewriting"):
-                    st.caption("Original question")
-                    st.markdown(plain_markdown(answer.question))
-                    st.caption("Rewritten retrieval query")
-                    st.markdown(plain_markdown(answer.rewritten_query))
-    with meter_col:
-        with st.container(border=True):
-            st.markdown("##### Evidence score")
-            if result is None:
-                st.caption(
-                    "Unguarded baseline — no claim extraction, retrieval or verification ran. "
-                    "This is the raw LLM output."
-                )
-            else:
-                render_meter(result, shown_verifier_key)
-                if (
-                    shown_verifier_key == "ensemble"
-                    and result.deberta_support_rate is not None
-                    and result.textcnn_support_rate is not None
-                ):
-                    st.caption(
-                        f"DeBERTa {result.deberta_support_rate:.1%} × {result.ensemble_deberta_weight:.0%} + "
-                        f"TextCNN {result.textcnn_support_rate:.1%} × {result.ensemble_textcnn_weight:.0%}"
-                    )
+    with st.container(border=True):
+        st.markdown("##### Generated answer")
+        st.markdown(answer.answer or "_The language model returned an empty answer._")
+        if answer.rewritten_query:
+            with st.expander("Inspect prompt rewriting"):
+                st.caption("Original question")
+                st.markdown(plain_markdown(answer.question))
+                st.caption("Rewritten retrieval query")
+                st.markdown(plain_markdown(answer.rewritten_query))
 
-    if result is not None:
-        m1, m2, m3 = st.columns(3)
+    if result is None:
+        st.caption(
+            "Unguarded baseline — no claim extraction, retrieval or verification ran. "
+            "This is the raw LLM output."
+        )
+    else:
+        is_combined = (
+            shown_verifier_key == "ensemble"
+            and result.deberta_support_rate is not None
+            and result.textcnn_support_rate is not None
+        )
+        m0, m1, m2, m3 = st.columns(4)
+        m0.metric(
+            "Evidence score", percent(result.faithfulness),
+            help=(
+                "50% of the Guarded RAG (DeBERTa) score + 50% of the CNN (TextCNN) score."
+                if is_combined else "Share of answer claims supported by retrieved evidence."
+            ),
+        )
         m1.metric("Total claims", len(result.verdicts))
         m2.metric("Contradicted", percent(result.contradiction_rate))
         m3.metric("Decidable", percent(result.coverage))
+        if is_combined:
+            render_ensemble_formula(result)
+        render_meter(result, shown_verifier_key)
 
     claim_tab_label = f"Claims ({len(result.verdicts)})" if result is not None else "Claims"
     tabs = st.tabs([
@@ -781,4 +764,8 @@ with about_col:
         )
 st.caption(
     "Satyameter is an academic project. Check the cited passages before relying on an important claim."
+)
+st.markdown(
+    f"<div class='sm-footer'>© {datetime.now().year} Priyanshu Singh. All rights reserved.</div>",
+    unsafe_allow_html=True,
 )
