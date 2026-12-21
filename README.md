@@ -2,7 +2,7 @@
 
 **An evidence-first AI answer checker.**
 
-Satyameter retrieves passages from a small Wikipedia knowledge base, asks an LLM to write an answer from that evidence, breaks the answer into factual claims, and checks those claims with Natural Language Inference (NLI). The dashboard shows the answer, sources, claim-level decisions, and an evidence-support score.
+Satyameter accepts open-ended factual questions, can generate an evidence-based answer, and checks the answer claim by claim with Natural Language Inference (NLI). You can also paste an answer from another AI tool, website or assignment, then check it against evidence. Both workflows can use optional source text that you provide. The dashboard shows the answer, source passages, claim-level decisions and an evidence-support score.
 
 > **Please read this before using the score:** `SUPPORTED` means that the retrieved passage gives evidence for the claim. `CONTRADICTED` means the verifier found strong conflicting evidence. `NOT FOUND` means the knowledge base did not provide enough support. `NOT FOUND` does not mean the claim is false. The score measures evidence support, not absolute truth.
 
@@ -35,7 +35,9 @@ python -m streamlit run app/streamlit_app.py
 
 Open the local URL printed by Streamlit. The first launch downloads the embedding and DeBERTa model weights, so it needs an Internet connection and some disk space.
 
-The app menu in the upper-right corner keeps Streamlit's **System**, **Light**, and **Dark** theme choices. The light palette uses a warm off-white background with restrained sage-green accents; the dark palette uses charcoal with muted green accents.
+User-provided source text is only used for that run and is not independently authenticated. Check the original reference, especially for important academic or factual decisions.
+
+The app menu in the upper-right corner keeps Streamlit's **System**, **Light**, and **Dark** theme choices. The interface uses a clean graphite-and-ivory palette with restrained copper accents in Light mode and a charcoal palette with a softer copper accent in Dark mode.
 
 ## Deploy on Streamlit Community Cloud
 
@@ -70,18 +72,20 @@ flowchart TD
     J[Unguarded baseline] --> K[Direct LLM answer]
 ```
 
-Claim-level retrieval combines semantic search with a cached inverted keyword index. It gives useful weight to names, dates, and numbers, and can add a nearby passage from the same article section when a fact crosses a chunk boundary. Keyword matching only finds candidate passages; the selected NLI model still makes the final decision.
+Claim-level retrieval combines semantic search with a cached inverted keyword index. It gives useful weight to names, dates, and numbers, and can add a nearby passage from the same article section when a fact crosses a chunk boundary. When **Search live Wikipedia** is enabled, Satyameter also searches English Wikipedia for up to three relevant pages, fetches their extracts, and temporarily adds them to the current search without changing the saved FAISS index. Live results are cached for one hour to reduce repeat requests. Keyword matching only finds candidate passages; the selected NLI model still makes the final decision.
+
+The **Check an existing answer** tab lets you enter any question and paste an answer from another tool or source. Satyameter extracts its factual claims and checks them against the same evidence collection. Both workflows also allow you to paste optional source material (up to 20,000 characters), which is used as temporary evidence for that run. The example questions are shortcuts only; they are not a fixed list of allowed questions.
 
 ### Four experiment modes
 
 | Mode | Answer generation | Claim verifier |
 |---|---|---|
 | **Guarded RAG** | RAG with retrieved passages | DeBERTa only |
-| **CNN Verification** | Direct LLM answer, without RAG context | TextCNN only, after claim-level retrieval |
+| **CNN Verification** | RAG answer using retrieved passages | TextCNN only |
 | **Unguarded baseline** | Direct LLM answer | No claim extraction or verification in the production run |
 | **Guarded RAG + CNN** | RAG with retrieved passages | 50/50 weighted support-rate score; claim labels use blended NLI probabilities |
 
-The combined mode starts with **50% DeBERTa and 50% TextCNN**. The weights can be changed using `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` in `.env`; the application normalises them automatically. This is an experiment, not a proven accuracy improvement. Its headline score is calculated directly from the two standalone support rates: `DeBERTa rate × weight + TextCNN rate × weight`. For example, 100% DeBERTa and 33% TextCNN at 50/50 gives about **66.5%**. The claim-level labels still use the weighted average of each model's NLI probabilities and the shared thresholds, so the dashboard explains both calculations separately.
+The combined mode uses a **fixed 50% DeBERTa + 50% TextCNN** split. The two solo verifier modes and the combined mode all use the same RAG answer-generation path; only the verifier changes. This means the solo DeBERTa support rate and solo TextCNN support rate are comparable to the two components shown in the combined run. The combined headline is `(DeBERTa / RAG support rate × 0.5) + (TextCNN support rate × 0.5)`. For example, 100% RAG/DeBERTa and 50% TextCNN gives **75%**; 100% and 33% gives **66.5%**. Old `ENSEMBLE_*_WEIGHT` values in an existing `.env` file are ignored so they cannot silently change this split. Claim-level labels still use the 50/50 average of each model's NLI probabilities and the shared thresholds. This is an experiment, not a proven accuracy improvement.
 
 The shared starting thresholds for verified modes are:
 
@@ -165,11 +169,11 @@ The embedding and NLI models still run locally. The first run needs Internet acc
 
 ## Limits and responsible use
 
-- The bundled knowledge base contains **59 English Wikipedia articles** (4,967 indexed chunks in the supplied snapshot). It is not a search of the whole Internet and does not update itself.
-- A true statement may be marked `NOT FOUND` if the retained passages do not state it clearly. A verifier can also make mistakes.
+- The saved project corpus contains **59 English Wikipedia articles** (4,967 indexed chunks in the supplied snapshot). Live search can add up to three query-matched Wikipedia pages per request, but it does not search the whole Internet and is not a substitute for news databases, scholarly databases, or specialist sources.
+- The app accepts open-ended questions and pasted answers. Evidence comes from the saved collection, up to three live English Wikipedia pages per query, and any optional source text you paste for that run. It does not search the whole Internet. Some topics, non-English questions, specialist facts, private information, and breaking news may not have suitable sources.
 - The TextCNN benchmark is considerably lower than the supplied DeBERTa benchmark. Keep CNN results and the combined mode experimental until a labelled project-specific evaluation supports a different conclusion.
 - The claim extractor is LLM-assisted. Review important claims and their source passages instead of treating generated claim lists as complete or authoritative.
 - Do not use the system as the only basis for medical, legal, financial, safety, or other high-impact decisions.
 - SQLite history and cache are local convenience features, not a durable hosted database.
 
-The source-article list and reuse notes are in [`data/CORPUS_ATTRIBUTION.md`](data/CORPUS_ATTRIBUTION.md). The Wikipedia text retains its upstream licensing and attribution requirements. No blanket software licence is added to this bundle; choose one deliberately before inviting third-party reuse of the code or data.
+Optional source text is temporary and is not independently authenticated. Review the original reference before relying on it. The source-article list and reuse notes are in [`data/CORPUS_ATTRIBUTION.md`](data/CORPUS_ATTRIBUTION.md). Pages retrieved live are linked to their original Wikipedia page in the results; the text retains its upstream licensing and attribution requirements. The live search uses the MediaWiki Action API and identifies itself with a project User-Agent. No blanket software licence is added to this bundle; choose one deliberately before inviting third-party reuse of the code or data.

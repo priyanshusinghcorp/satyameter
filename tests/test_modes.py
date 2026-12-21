@@ -15,7 +15,6 @@ from satyameter.verification.verifier import (
     EvidenceScore,
     Status,
     Thresholds,
-    EvidenceScore,
     Verification,
     decide,
     rethreshold,
@@ -28,11 +27,16 @@ def test_four_modes_are_independent_and_have_expected_pipelines():
     ]
     assert get_mode_config("Guarded RAG").guarded_generation is True
     assert get_mode_config("Guarded RAG").verifier_model == "deberta"
-    assert get_mode_config("CNN Verification").guarded_generation is False
+    assert get_mode_config("CNN Verification").guarded_generation is True
     assert get_mode_config("CNN Verification").verifier_model == "textcnn"
+    assert get_mode_config("CNN Verification").rewrite_allowed is True
     assert get_mode_config("Unguarded baseline").verify_claims is False
     assert get_mode_config("Unguarded baseline").verifier_model is None
     assert get_mode_config("Guarded RAG + CNN").guarded_generation is True
+    assert all(
+        get_mode_config(mode).guarded_generation
+        for mode in ("Guarded RAG", "CNN Verification", "Guarded RAG + CNN")
+    )
     assert get_mode_config("Guarded RAG + CNN").verifier_model == "ensemble"
 
 
@@ -95,6 +99,48 @@ def test_combined_mode_returns_not_found_when_average_is_below_threshold():
     cnn = NLIScores(0.20, 0.20, 0.60)
     evidence = _ensemble_evidence(d, cnn)
     assert decide([evidence], thresholds)[0] is Status.NOT_FOUND
+
+
+def test_combined_mode_uses_half_of_deberta_100_and_half_of_cnn_50_for_75():
+    from satyameter.verification.verifier import _combined_support_rates
+
+    thresholds = Thresholds(0.55, 0.90, 0.20)
+    chunk = Chunk("fifty-fifty", "Test", "https://example.org", "Section", 0, "Evidence.")
+    component_pairs = [
+        (NLIScores(0.90, 0.05, 0.05), NLIScores(0.90, 0.05, 0.05)),
+        (NLIScores(0.90, 0.05, 0.05), NLIScores(0.20, 0.20, 0.60)),
+    ]
+    verdicts = []
+    for number, (d_score, c_score) in enumerate(component_pairs):
+        combined = NLIScores(
+            (d_score.entailment + c_score.entailment) / 2,
+            (d_score.contradiction + c_score.contradiction) / 2,
+            (d_score.neutral + c_score.neutral) / 2,
+        )
+        evidence = EvidenceScore(
+            chunk, combined, "claim",
+            model_scores={"DeBERTa": d_score, "TextCNN": c_score},
+        )
+        status, best = decide([evidence], thresholds)
+        verdicts.append(ClaimVerdict(f"Claim {number}", status, best, [evidence]))
+
+    deberta_rate, textcnn_rate = _combined_support_rates(verdicts, thresholds)
+    assert deberta_rate == 1.0
+    assert textcnn_rate == 0.5
+
+    from satyameter.verification.verifier import _weighted_component_support_rate
+    combined_score = _weighted_component_support_rate(deberta_rate, textcnn_rate, 0.5, 0.5)
+    assert combined_score == pytest.approx(0.75)
+
+    # Exercise the same object and rethresholding path used by the dashboard.
+    result = Verification(
+        "Question", "Answer", verdicts, combined_score, 0.0, 1.0, 0.1,
+        deberta_rate, textcnn_rate, 0.5, 0.5, is_ensemble=True,
+    )
+    displayed = rethreshold(result, thresholds)
+    assert displayed.deberta_support_rate == pytest.approx(1.0)
+    assert displayed.textcnn_support_rate == pytest.approx(0.5)
+    assert displayed.faithfulness == pytest.approx(0.75)
 
 
 def test_combined_mode_score_matches_the_labels_from_the_combined_probabilities():

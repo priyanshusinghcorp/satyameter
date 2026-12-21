@@ -1,6 +1,6 @@
 # Corpus attribution
 
-This project bundle includes 59 source articles retrieved from Wikipedia.
+This project bundle includes 59 source articles retrieved from Wikipedia. The application can also request a small number of additional English Wikipedia pages at runtime using the MediaWiki Action API. Live pages keep their original page title and URL in the result so users can inspect the source.
 
 Wikipedia text is generally available under the Creative Commons Attribution-ShareAlike 4.0 International license (CC BY-SA 4.0), subject to the specific source page and its notices. The article text may have been edited by Wikipedia contributors. Each retained JSON file records its source URL; the vector-index chunks also retain the article title and URL.
 

@@ -411,8 +411,8 @@ class Verification:
 def decide(evidence: list[EvidenceScore], t: Thresholds) -> tuple[Status, EvidenceScore | None]:
     """Use the NLI scores and selected thresholds to label the claim.
 
-    In the combined mode, the scores are the configured weighted average of
-    DeBERTa and TextCNN. The separate model scores remain available for review.
+    In the combined mode, the scores are the equal 50/50 average of DeBERTa
+    and TextCNN. The separate model scores remain available for review.
     """
     if not evidence:
         return Status.NOT_FOUND, None
@@ -475,7 +475,7 @@ def _weighted_component_support_rate(
     deberta_weight: float,
     textcnn_weight: float,
 ) -> float | None:
-    """Average the standalone model support rates using the configured weights."""
+    """Average the two model support rates using the fixed equal weights."""
     if deberta_rate is None or textcnn_rate is None:
         return None
     weights = (float(deberta_weight), float(textcnn_weight))
@@ -497,18 +497,21 @@ def rethreshold(result: Verification, thresholds: Thresholds) -> Verification:
         status, best = decide(verdict.evidence, thresholds)
         verdicts.append(ClaimVerdict(verdict.claim, status, best, verdict.evidence))
 
-    # The combined headline score is the weighted average of the two standalone
-    # support rates. Per-claim labels still come from the blended NLI probabilities.
+    # The combined headline score is the 50/50 average of both component support
+    # rates. Per-claim labels still come from the blended NLI probabilities.
     faithfulness, contradiction_rate, coverage = summarize(verdicts)
     deberta_rate, textcnn_rate = _combined_support_rates(verdicts, thresholds)
     if result.is_ensemble:
+        if deberta_rate is None and textcnn_rate is None and verdicts:
+            # No retrieved evidence means neither component supported a claim.
+            deberta_rate, textcnn_rate = 0.0, 0.0
         if deberta_rate is not None and textcnn_rate is not None:
             faithfulness = _weighted_component_support_rate(
                 deberta_rate, textcnn_rate,
                 result.ensemble_deberta_weight, result.ensemble_textcnn_weight,
             )
         else:
-            faithfulness = 0.0 if verdicts else None
+            faithfulness = None
 
     return replace(
         result,
@@ -628,12 +631,15 @@ def verify_answer(
     textcnn_weight = float(getattr(nli, "textcnn_weight", 0.5))
     is_ensemble = hasattr(nli, "deberta_weight") and hasattr(nli, "textcnn_weight")
     if is_ensemble:
+        if deberta_rate is None and textcnn_rate is None and verdicts:
+            # If no passages were found, each verifier has zero supported claims.
+            deberta_rate, textcnn_rate = 0.0, 0.0
         if deberta_rate is not None and textcnn_rate is not None:
             faithfulness = _weighted_component_support_rate(
                 deberta_rate, textcnn_rate, deberta_weight, textcnn_weight
             )
         else:
-            faithfulness = 0.0 if verdicts else None
+            faithfulness = None
     return Verification(
         question=rag_answer.question,
         answer=rag_answer.answer,

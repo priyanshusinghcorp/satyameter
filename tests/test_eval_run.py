@@ -48,7 +48,8 @@ def test_evaluation_runs_all_four_modes_for_each_question():
     assert [entry[1]["verifier_model"] for entry in pipe.calls[:4]] == [
         "deberta", "textcnn", "deberta", "ensemble"
     ]
-    assert [entry[1]["guarded"] for entry in pipe.calls[:4]] == [True, False, False, True]
+    assert [entry[1]["guarded"] for entry in pipe.calls[:4]] == [True, True, False, True]
+    assert [entry[1]["rewrite"] for entry in pipe.calls[:4]] == [True, True, False, True]
     combined_thresholds = SYSTEMS[3]["thresholds"]
     assert combined_thresholds["entail"] == 0.55
     assert combined_thresholds["cnn_entail"] == 0.55

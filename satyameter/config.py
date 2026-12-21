@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,13 +18,6 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
     except (TypeError, ValueError):
         return default
 
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        value = float(os.getenv(name, str(default)))
-        return value if math.isfinite(value) and value >= 0 else default
-    except (TypeError, ValueError):
-        return default
 
 
 @dataclass(frozen=True)
@@ -65,14 +57,7 @@ class Settings:
     textcnn_checkpoint: Path = ROOT / "models" / "textcnn_nli.pt"
     textcnn_vocab: Path = ROOT / "models" / "textcnn_vocab.json"
 
-    # The current combined mode starts at 50/50. These values can be changed
-    # after testing on a labelled Satyameter set; they are not tuned defaults.
-    ensemble_deberta_weight: float = field(
-        default_factory=lambda: _env_float("ENSEMBLE_DEBERTA_WEIGHT", 0.5)
-    )
-    ensemble_textcnn_weight: float = field(
-        default_factory=lambda: _env_float("ENSEMBLE_TEXTCNN_WEIGHT", 0.5)
-    )
+    # The combined mode intentionally uses a fixed 50/50 split for this release.
 
     # Groq is the default because the language model runs online and the
     # embedding and NLI models run locally. Ollama is an optional alternative.
@@ -97,17 +82,8 @@ class Settings:
 
     @property
     def normalized_ensemble_weights(self) -> tuple[float, float]:
-        """Return safe probability weights, or explain an invalid zero/zero pair."""
-        weights = (self.ensemble_deberta_weight, self.ensemble_textcnn_weight)
-        if any(not math.isfinite(weight) or weight < 0 for weight in weights):
-            raise ValueError("Ensemble weights must be finite, non-negative numbers.")
-        scale = max(weights)
-        if scale <= 0:
-            raise ValueError("At least one ensemble weight must be greater than zero.")
-        deberta = self.ensemble_deberta_weight / scale
-        textcnn = self.ensemble_textcnn_weight / scale
-        total = deberta + textcnn
-        return deberta / total, textcnn / total
+        """Keep the combined score equal-weighted, regardless of old .env values."""
+        return 0.5, 0.5
 
 
 def get_settings() -> Settings:

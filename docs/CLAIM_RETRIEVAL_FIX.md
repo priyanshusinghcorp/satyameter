@@ -19,8 +19,9 @@ The keyword index and article-section lookup are built once for a loaded vector 
 
 ## Important limits
 
-- The corpus is curated and contains 59 English Wikipedia articles. A fact outside the corpus cannot be supported by this system.
-- A true fact can still be marked `NOT_FOUND` when the retrieved passages do not state it clearly.
+- The saved snapshot contains 59 English Wikipedia articles. Live mode can add up to three query-specific English Wikipedia pages, and users can paste optional source text for one run. This is broader than the original fixed examples, but it is not a whole-web search.
+- A true fact can still be marked `NOT_FOUND` when the retrieved passages do not state it clearly or the source material does not cover the claim.
+- User-provided source text is not independently authenticated. Review the original source before relying on it.
 - The verifier is a model, not a human fact-checker. Check the displayed passage and source, especially for negation, numeric differences, and dates.
 
 ## Regression coverage

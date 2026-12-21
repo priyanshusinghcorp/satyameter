@@ -17,9 +17,9 @@ python -m satyameter.cli eval-run
 The same question text is sent through each mode:
 
 1. `guarded_rag` — RAG generation followed by DeBERTa verification.
-2. `cnn_verification` — direct LLM generation without RAG context, then claim-level retrieval and TextCNN verification.
+2. `cnn_verification` — the same RAG answer-generation path as Guarded RAG, checked with TextCNN only.
 3. `unguarded_baseline` — direct LLM generation with no production claim extraction or verification. Claims are extracted after the answer only to create the manual-review sheet.
-4. `guarded_rag_cnn` — RAG generation followed by a weighted average of DeBERTa and TextCNN probabilities. The default weights are 50% / 50%, but `.env` can change them.
+4. `guarded_rag_cnn` — RAG generation checked by both models. Its headline score is a fixed 50/50 average of the DeBERTa and TextCNN component support rates. Per-claim labels use the 50/50 average of their NLI probabilities. Old `.env` weight values are ignored.
 
 The output includes the selected verifier, thresholds, answer, extracted claim, verifier decision, evidence fields, individual component scores where available, ensemble weights, and a blank `human_ok` column. The evaluator will not overwrite an existing four-mode file unless `--force` is supplied. It never overwrites the legacy `claims_to_label.csv`.
 

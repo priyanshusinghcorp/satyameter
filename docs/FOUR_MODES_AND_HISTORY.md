@@ -1,15 +1,31 @@
-# Four Satyameter modes and local run history
+# Satyameter modes, scores and local run history
 
 ## Mode selection
 
 | Mode | Answer generation | Claim verification |
 |---|---|---|
-| Guarded RAG | RAG with retrieved evidence | DeBERTa NLI only |
-| CNN Verification | Direct LLM answer without RAG context | Claim-level evidence retrieval, then TextCNN only |
-| Unguarded baseline | Direct LLM answer without RAG | No claim extraction or verifier in the production run |
-| Guarded RAG + CNN | RAG with retrieved evidence | Weighted average of the standalone DeBERTa and TextCNN support rates; per-claim labels use blended NLI probabilities |
+| Guarded RAG | Retrieves evidence, then generates an answer | DeBERTa NLI only |
+| CNN Verification | Uses the same RAG answer-generation path | TextCNN NLI only |
+| Unguarded baseline | Generates a direct answer without retrieval | No claim extraction or verifier in the production run |
+| Guarded RAG + CNN | Retrieves evidence and generates one RAG answer | Checks that same answer with DeBERTa and TextCNN |
 
-The combined mode starts with equal 50% weights. Set `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` in `.env` to use other non-negative values; the code normalises the pair so the values do not need to add up to one. These are configuration controls, not evidence that any particular weighting is more accurate.
+The combined mode has a fixed 50/50 split. Old `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` values in `.env` are ignored. Do not change the model weights in code unless the scoring method and its tests are deliberately redesigned.
+
+## Combined support score
+
+The combined headline score is calculated from the two component support rates for the same RAG-generated answer:
+
+`combined = (RAG / DeBERTa support rate × 0.5) + (TextCNN support rate × 0.5)`
+
+Examples:
+
+- 100% DeBERTa and 50% TextCNN produce **75%**.
+- 100% DeBERTa and 33% TextCNN produce **66.5%**.
+- 80% DeBERTa and 60% TextCNN produce **70%**.
+
+Both single-verifier modes and the combined mode use the same RAG answer-generation path. Guarded RAG applies DeBERTa only; CNN Verification applies TextCNN only; the combined mode applies both. This gives all three modes the same answer-generation and evidence-retrieval setup, so the component support rates are comparable. In the combined mode, both model rates are measured against the same RAG-generated claims and the same retrieved evidence candidates.
+
+Per-claim labels are still assigned using the equal 50/50 average of DeBERTa and TextCNN NLI probabilities. Therefore, the combined support-rate headline and the percentage of final blended claim labels marked `SUPPORTED` may differ. The dashboard displays both component rates and the formula to make the distinction visible.
 
 ## Shared decision thresholds
 
@@ -23,25 +39,16 @@ A claim is `SUPPORTED` when its best evidence passage reaches the support thresh
 
 These are provisional operating values, not statistically calibrated accuracy guarantees. They should be evaluated against independently labelled project claims using separate development and held-out test data.
 
-## Evidence handling
+## Evidence sources and open-ended input
 
-- Guarded RAG retrieves passages before answer generation, then checks extracted claims with DeBERTa.
-- CNN Verification gives the generator no RAG passages. After generation, the app retrieves evidence for each claim and checks it with TextCNN.
-- The unguarded baseline generates directly and does not run production claim extraction, retrieval, or verification.
-- Guarded RAG + CNN retrieves passages before generation and checks each claim with both models. The headline score is the configured weighted average of the component support rates; individual labels use the weighted average of the NLI probabilities.
+The question examples are only shortcuts. Users can enter any factual question, let the RAG mode generate an answer, or paste an existing answer for checking. When **Search live Wikipedia** is enabled, the app searches English Wikipedia for up to three relevant pages and temporarily adds their extracts to the current index. The results are cached for one hour and are not written to the bundled FAISS index.
 
-Hybrid claim retrieval uses semantic candidates, question-level answer passages, and a cached inverted keyword index. Date matching keeps month/day/year constraints together. A nearby passage from the same article section can be added as context when it helps. Keyword overlap only chooses passages; the NLI model decides the status.
+Users can also paste optional source material (up to 20,000 characters). It is chunked and embedded for that run only, then searched alongside the bundled and live sources. This is useful for course notes, reports, or reference excerpts when Wikipedia does not cover a topic. User-supplied material is not independently authenticated; use trusted sources and inspect the passages shown by the app.
 
-A compatible TextCNN checkpoint and vocabulary are required for both CNN-related modes. The app validates them before enabling those modes.
-
-## Score interpretation
-
-For Guarded RAG and CNN Verification, the dashboard score is the share of claims marked `SUPPORTED` by the selected verifier. For Guarded RAG + CNN, the headline score is `DeBERTa support rate × DeBERTa weight + TextCNN support rate × TextCNN weight`. With the default 50/50 weights, 100% DeBERTa and 33% TextCNN produce about 66.5%. The per-claim labels still come from the weighted average of both models' NLI probabilities and the same thresholds. The UI shows this distinction so the score and claim labels are not confused. The unguarded baseline has no verification score.
-
-These values measure evidence support from the supplied knowledge base, not factual accuracy. A `NOT_FOUND` result does not prove a claim is false.
+Satyameter does not crawl the whole web. Wikipedia or user-supplied text may be incomplete, stale or wrong. A true claim can still be `NOT_FOUND` when the retrieved passages do not state it clearly.
 
 ## Local history and timezone
 
 SQLite stores timestamps as UTC ISO-8601 values. The dashboard converts them to `Asia/Kolkata` (IST) for display without changing the stored values. The `runs` table stores the selected mode, generation model, verifier description, thresholds, evidence-support metrics, ensemble component support rates, weights and score-method version (when applicable), and elapsed time. The `claims` table stores claim-level outcomes, evidence metadata, and component-model scores where available.
 
-Older local databases are migrated with nullable columns. Existing records are retained. The recent-history screen is rendered as regular Streamlit cards rather than an interactive dataframe, so opening history does not trigger a pandas/PyArrow conversion. On Streamlit Community Cloud, local SQLite data may be cleared on restart or redeployment, so it is not permanent storage.
+Older local databases are migrated with nullable columns. Existing records are retained. The recent-history screen is rendered as regular Streamlit cards rather than an interactive dataframe, so opening history does not trigger a pandas/PyArrow conversion. History also records whether the checked text was generated by Satyameter or supplied by the user. On Streamlit Community Cloud, local SQLite data may be cleared on restart or redeployment, so it is not permanent storage.

@@ -11,8 +11,8 @@ Keep `textcnn_nli.pt` and `textcnn_vocab.json` together. The runtime checks that
 ## How the models are used
 
 - **Guarded RAG:** DeBERTa NLI only.
-- **CNN Verification:** TextCNN NLI only, after claim-level evidence retrieval.
-- **Guarded RAG + CNN:** DeBERTa and TextCNN probabilities are averaged. The starting weights are 50% / 50%; `ENSEMBLE_DEBERTA_WEIGHT` and `ENSEMBLE_TEXTCNN_WEIGHT` in `.env` can change them.
+- **CNN Verification:** RAG-generated answer checked with TextCNN NLI only.
+- **Guarded RAG + CNN:** DeBERTa and TextCNN probabilities are averaged equally (50% / 50%). The combined headline is the average of the two models' standalone support rates.
 - **Unguarded baseline:** no verifier is run.
 
 The benchmark JSON is a saved comparison on 3,000 general MNLI mismatched-validation examples. It is not a measurement of factual accuracy on the Satyameter corpus. The supplied snapshot reports a lower TextCNN score than DeBERTa, so the CNN and combined modes should remain experimental until they are tested on independently labelled project claims.

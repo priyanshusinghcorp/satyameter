@@ -23,8 +23,9 @@ FIELDS = [
     "ensemble_deberta_weight", "ensemble_textcnn_weight", "evidence_title", "evidence_url", "evidence_snippet", "human_ok",
 ]
 
-# Each condition is a distinct experimental pipeline. The fourth mode combines
-# RAG generation with weighted averaging of DeBERTa/TextCNN probabilities.
+# The two single-verifier modes and the ensemble use the same RAG generation path.
+# This makes their support rates comparable: only the verifier changes. The
+# unguarded baseline remains a direct LLM answer without retrieval.
 SYSTEMS = (
     {
         "key": "guarded_rag",
@@ -38,8 +39,8 @@ SYSTEMS = (
     {
         "key": "cnn_verification",
         "label": "CNN Verification",
-        "guarded": False,
-        "rewrite": False,
+        "guarded": True,
+        "rewrite": True,
         "verifier": "textcnn",
         "verify": True,
         "thresholds": CNN_STARTING_THRESHOLDS,

@@ -1,28 +1,25 @@
-# The app menu keeps the System, Light and Dark choices available.
-# Palette: one indigo accent on cool slate neutrals.
+# Keep Streamlit's System, Light and Dark theme menu available.
 [client]
 toolbarMode = "auto"
 
 [theme]
 base = "light"
-font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-headingFont = "Space Grotesk:https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap"
-baseRadius = "0.6rem"
+font = "sans serif"
 showSidebarBorder = true
 
 [theme.light]
-primaryColor = "#4054B2"
+primaryColor = "#A56A43"
 backgroundColor = "#F7F8FA"
-secondaryBackgroundColor = "#EEF0F5"
-textColor = "#1B1F2A"
-borderColor = "#DCE0E8"
+secondaryBackgroundColor = "#ECEFF2"
+textColor = "#252A31"
+borderColor = "#D8DDE3"
 
 [theme.dark]
-primaryColor = "#8496EE"
-backgroundColor = "#11141B"
-secondaryBackgroundColor = "#1A1E28"
-textColor = "#E6E8EE"
-borderColor = "#2C3240"
+primaryColor = "#D2A27B"
+backgroundColor = "#171A1F"
+secondaryBackgroundColor = "#242830"
+textColor = "#ECEFF2"
+borderColor = "#414751"
 
 [server]
 headless = true

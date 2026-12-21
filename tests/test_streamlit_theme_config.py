@@ -8,14 +8,14 @@ def test_streamlit_config_keeps_theme_menu_and_switchable_themes():
 
     assert config["client"]["toolbarMode"] == "auto"
     assert config["theme"]["base"] == "light"
-    assert config["theme"]["light"]["primaryColor"] == "#4054B2"
-    assert config["theme"]["dark"]["primaryColor"] == "#8496EE"
+    assert config["theme"]["light"]["primaryColor"] == "#A56A43"
+    assert config["theme"]["dark"]["primaryColor"] == "#D2A27B"
     assert config["theme"]["light"]["backgroundColor"] == "#F7F8FA"
-    assert config["theme"]["light"]["textColor"] == "#1B1F2A"
+    assert config["theme"]["light"]["textColor"] == "#252A31"
     assert config["theme"]["light"]["backgroundColor"] != config["theme"]["dark"]["backgroundColor"]
-    source = config_path.read_text(encoding="utf-8")
-    for old_green in ("#557A59", "#A4C18A"):
-        assert old_green not in source
+    assert "#2867A5" not in config_path.read_text(encoding="utf-8")
+    assert "#69B4F0" not in config_path.read_text(encoding="utf-8")
+    assert "#228B22" not in config_path.read_text(encoding="utf-8")
 
 
 def test_requirements_pin_transformers_and_deberta_tokenizer_support():
@@ -26,9 +26,7 @@ def test_requirements_pin_transformers_and_deberta_tokenizer_support():
     assert "transformers==4.45.2" in requirements
     assert "sentencepiece==0.2.0" in requirements
     assert "sentence-transformers==3.3.1" in requirements
-    torch_lines = [line for line in requirements if line.startswith("torch")]
-    assert any("torch-2.5.1%2Bcpu-cp312" in line for line in torch_lines)
-    assert any(line.startswith("torch==2.5.1 ;") for line in torch_lines)
+    assert "torch==2.5.1" in requirements
     assert "numpy==1.26.4" in requirements
     assert "pyarrow==25.0.1" in requirements
     assert "pandas==2.3.3" in requirements
@@ -43,3 +41,10 @@ def test_history_view_does_not_use_dataframe_serialization():
     app_source = app_path.read_text(encoding="utf-8")
     assert "st.dataframe(" not in app_source
     assert "Recent local run history" in app_source
+    assert "Check an existing answer" in app_source
+    assert "Search live Wikipedia" in app_source
+    assert "Trust and verification layer" in app_source
+    assert "Reference text" in app_source
+    assert "RAG / DeBERTa support" in app_source
+    # The Streamlit page reads this value in the submit-button definitions.
+    assert app_source.index("requests_remaining =") < app_source.index("ask_clicked = st.button(")

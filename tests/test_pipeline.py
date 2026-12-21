@@ -259,6 +259,19 @@ def test_ensemble_headline_is_the_weighted_average_of_component_support_rates():
     assert result.faithfulness == 0.25
 
 
+def test_pipeline_verifies_an_answer_supplied_by_the_user_without_generating_a_replacement():
+    pipeline = make()
+    supplied_text = "Alexander Fleming discovered penicillin in 1928."
+    answer, result = pipeline.verify_provided_answer(
+        "Who discovered penicillin and when?", supplied_text
+    )
+    assert answer.answer == supplied_text
+    assert answer.model == "User-provided answer"
+    assert answer.hits
+    assert result.question == "Who discovered penicillin and when?"
+    assert result.verdicts
+
+
 def test_pipeline_rejects_questions_over_the_configured_limit():
     import pytest
     from dataclasses import replace
@@ -269,18 +282,7 @@ def test_pipeline_rejects_questions_over_the_configured_limit():
         pipeline.ask("This question is too long", guarded=True)
 
 
-def test_settings_normalise_ensemble_weights_safely():
-    settings = Settings(ensemble_deberta_weight=9.0, ensemble_textcnn_weight=1.0)
-    import pytest
-    assert settings.normalized_ensemble_weights == pytest.approx((0.9, 0.1))
-
-    large = Settings(ensemble_deberta_weight=1e308, ensemble_textcnn_weight=1e308)
-    assert large.normalized_ensemble_weights == pytest.approx((0.5, 0.5))
-
-    invalid = Settings(ensemble_deberta_weight=0.0, ensemble_textcnn_weight=0.0)
-    with pytest.raises(ValueError, match="greater than zero"):
-        _ = invalid.normalized_ensemble_weights
-
-    negative = Settings(ensemble_deberta_weight=-1.0, ensemble_textcnn_weight=1.0)
-    with pytest.raises(ValueError, match="non-negative"):
-        _ = negative.normalized_ensemble_weights
+def test_settings_keep_the_combined_model_weights_fixed_at_fifty_fifty(monkeypatch):
+    monkeypatch.setenv("ENSEMBLE_DEBERTA_WEIGHT", "0.9")
+    monkeypatch.setenv("ENSEMBLE_TEXTCNN_WEIGHT", "0.1")
+    assert Settings().normalized_ensemble_weights == (0.5, 0.5)

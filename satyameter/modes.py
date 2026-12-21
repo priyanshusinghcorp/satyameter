@@ -16,7 +16,7 @@ class ModeConfig:
 
 MODE_CONFIGS: dict[str, ModeConfig] = {
     "Guarded RAG": ModeConfig("Guarded RAG", True, "deberta", True, True),
-    "CNN Verification": ModeConfig("CNN Verification", False, "textcnn", True, False),
+    "CNN Verification": ModeConfig("CNN Verification", True, "textcnn", True, True),
     "Unguarded baseline": ModeConfig("Unguarded baseline", False, None, False, False),
     "Guarded RAG + CNN": ModeConfig("Guarded RAG + CNN", True, "ensemble", True, True),
 }

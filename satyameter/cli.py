@@ -380,7 +380,7 @@ def cmd_doctor(args) -> int:
         d_weight, c_weight = s.normalized_ensemble_weights
         checks.append((
             "Verifier selection",
-            "Guarded RAG=DeBERTa; CNN Verification=TextCNN; Unguarded=none; "
+            "Guarded RAG=RAG+DeBERTa; CNN Verification=RAG+TextCNN; Unguarded=none; "
             f"Guarded RAG + CNN={d_weight:.0%} DeBERTa/{c_weight:.0%} TextCNN probability blend",
             "ok",
         ))
