@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import re
 
 from satyameter.llm.base import LLMClient
+from satyameter.local_text import extractive_answer
 from satyameter.retrieval.index import Hit
 from satyameter.rewriter import rewrite_query
 
+logger = logging.getLogger(__name__)
+EXTRACTIVE_MODEL = "Extractive (no language model)"
 NOT_FOUND_REPLY = "I could not find this in the knowledge base."
 
 SYSTEM_PROMPT = f"""You answer questions using ONLY the numbered passages provided.
@@ -27,6 +31,7 @@ class RagAnswer:
     hits: list[Hit]
     model: str
     rewritten_query: str | None = None
+    notices: tuple[str, ...] = ()
 
 
 def build_context(hits: list[Hit]) -> str:
@@ -57,12 +62,33 @@ def answer_question(
     if not question or not question.strip():
         raise ValueError("Question cannot be empty.")
     original = " ".join(question.split())
-    retrieval_query = rewrite_query(original, llm) if rewrite else original
+    retrieval_query = original
+    if rewrite and llm is not None:
+        try:
+            retrieval_query = rewrite_query(original, llm)
+        except Exception as exc:
+            logger.warning("Query rewriting failed: %s", exc)
     hits = index.search(retrieval_query, k=k)
+    name = llm.name if llm is not None else EXTRACTIVE_MODEL
     if not hits:
-        return RagAnswer(original, NOT_FOUND_REPLY, [], llm.name, retrieval_query)
-    reply = llm.generate(
-        SYSTEM_PROMPT, build_user_prompt(original, hits), temperature=0.0, max_tokens=1024
-    )
+        return RagAnswer(original, NOT_FOUND_REPLY, [], name, retrieval_query)
+    reply, failure = "", "No language-model key is configured."
+    if llm is not None:
+        try:
+            reply = llm.generate(
+                SYSTEM_PROMPT, build_user_prompt(original, hits), temperature=0.0, max_tokens=2048
+            )
+            failure = "The language model returned an empty reply."
+        except Exception as exc:
+            logger.warning("Answer generation failed: %s", exc)
+            failure = f"The language model failed: {str(exc)[:200]}"
+    notices: tuple[str, ...] = ()
+    if not reply:
+        reply = extractive_answer(original, hits)
+        name = EXTRACTIVE_MODEL
+        notices = (
+            f"{failure} This answer quotes sentences from the sources, so its support score "
+            "is not an independent check and it may not answer the question directly.",
+        )
     safe_reply = validate_citations(reply or NOT_FOUND_REPLY, len(hits))
-    return RagAnswer(original, safe_reply, hits, llm.name, retrieval_query)
+    return RagAnswer(original, safe_reply, hits, name, retrieval_query, notices)

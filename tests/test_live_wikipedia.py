@@ -50,11 +50,13 @@ class FakeSession:
         })
 
 
-def test_live_wikipedia_search_uses_two_sequential_calls_and_creates_cited_chunks():
+def test_live_wikipedia_search_uses_one_request_per_title_and_creates_cited_chunks():
     session = FakeSession()
     chunks = fetch_live_wikipedia_chunks("Who discovered penicillin?", session=session)
 
-    assert len(session.calls) == 2
+    assert len(session.calls) == 3  # one search, then one per title
+    assert all("exchars" not in call[1] for call in session.calls)
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
     assert chunks
     assert chunks[0].doc_title == "Penicillin"
     assert chunks[0].url == "https://en.wikipedia.org/wiki/Penicillin"

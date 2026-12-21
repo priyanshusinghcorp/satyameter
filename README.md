@@ -6,6 +6,8 @@ Satyameter accepts open-ended factual questions, can generate an evidence-based 
 
 > **Please read this before using the score:** `SUPPORTED` means that the retrieved passage gives evidence for the claim. `CONTRADICTED` means the verifier found strong conflicting evidence. `NOT FOUND` means the knowledge base did not provide enough support. `NOT FOUND` does not mean the claim is false. The score measures evidence support, not absolute truth.
 
+**Deploying?** Follow [DEPLOY.md](DEPLOY.md).
+
 ## Quick start
 
 You need **Python 3.12** and a Groq API key. The corpus, FAISS index, and TextCNN model files are already included.

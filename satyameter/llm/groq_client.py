@@ -63,6 +63,7 @@ class GroqClient(LLMClient):
         retryable_errors = (
             self._groq.RateLimitError,
             self._groq.APIConnectionError,
+            self._groq.InternalServerError,
         )
         last_error = None
         for attempt in range(self.max_retries):

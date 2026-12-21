@@ -105,7 +105,7 @@ def test_combined_mode_uses_half_of_deberta_100_and_half_of_cnn_50_for_75():
     from satyameter.verification.verifier import _combined_support_rates
 
     thresholds = Thresholds(0.55, 0.90, 0.20)
-    chunk = Chunk("fifty-fifty", "Test", "https://example.org", "Section", 0, "Evidence.")
+    chunk = Chunk("fifty-fifty", "Test", "https://example.org", "Section", 0, "Claim evidence.")
     component_pairs = [
         (NLIScores(0.90, 0.05, 0.05), NLIScores(0.90, 0.05, 0.05)),
         (NLIScores(0.90, 0.05, 0.05), NLIScores(0.20, 0.20, 0.60)),
@@ -122,7 +122,7 @@ def test_combined_mode_uses_half_of_deberta_100_and_half_of_cnn_50_for_75():
             model_scores={"DeBERTa": d_score, "TextCNN": c_score},
         )
         status, best = decide([evidence], thresholds)
-        verdicts.append(ClaimVerdict(f"Claim {number}", status, best, [evidence]))
+        verdicts.append(ClaimVerdict("Claim", status, best, [evidence]))
 
     deberta_rate, textcnn_rate = _combined_support_rates(verdicts, thresholds)
     assert deberta_rate == 1.0
@@ -146,7 +146,7 @@ def test_combined_mode_uses_half_of_deberta_100_and_half_of_cnn_50_for_75():
 def test_combined_mode_score_matches_the_labels_from_the_combined_probabilities():
     from satyameter.verification.verifier import _combined_support_rates
 
-    chunk = Chunk("same", "Test", "https://example.org", "Section", 0, "Evidence.")
+    chunk = Chunk("same", "Test", "https://example.org", "Section", 0, "Claim evidence.")
     verdicts = []
     for i in range(100):
         d = NLIScores(0.90, 0.05, 0.05) if i < 93 else NLIScores(0.20, 0.20, 0.60)
@@ -160,7 +160,7 @@ def test_combined_mode_score_matches_the_labels_from_the_combined_probabilities(
             chunk, combined, "claim", model_scores={"DeBERTa": d, "TextCNN": c}
         )
         status, best = decide([evidence], Thresholds(0.55, 0.90, 0.20))
-        verdicts.append(ClaimVerdict(f"Claim {i}", status, best, [evidence]))
+        verdicts.append(ClaimVerdict("Claim", status, best, [evidence]))
 
     deberta_rate, textcnn_rate = _combined_support_rates(
         verdicts, Thresholds(0.55, 0.90, 0.20)

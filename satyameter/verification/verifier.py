@@ -10,7 +10,8 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from satyameter.ingestion.chunker import Chunk
-from satyameter.verification.claims import extract_claims
+from satyameter.verification.claims import extract_claims_with_notices
+from satyameter.verification.guards import support_problem
 from satyameter.verification.nli import NLIScores
 
 
@@ -368,6 +369,7 @@ class ClaimVerdict:
     status: Status
     best: EvidenceScore | None
     evidence: list[EvidenceScore] = field(default_factory=list)
+    note: str = ""
 
 
 def order_evidence_for_display(verdict: ClaimVerdict) -> list[EvidenceScore]:
@@ -406,20 +408,28 @@ class Verification:
     ensemble_deberta_weight: float = 0.5
     ensemble_textcnn_weight: float = 0.5
     is_ensemble: bool = False
+    notices: tuple[str, ...] = ()
 
 
-def decide(evidence: list[EvidenceScore], t: Thresholds) -> tuple[Status, EvidenceScore | None]:
+def decide(
+    evidence: list[EvidenceScore], t: Thresholds, claim: str | None = None
+) -> tuple[Status, EvidenceScore | None]:
     """Use the NLI scores and selected thresholds to label the claim.
 
-    In the combined mode, the scores are the equal 50/50 average of DeBERTa
-    and TextCNN. The separate model scores remain available for review.
+    When the claim text is given, a passage can only support it if it also
+    passes the number, date and name checks in ``guards``.
     """
     if not evidence:
         return Status.NOT_FOUND, None
 
     best_entail = max(evidence, key=lambda e: e.scores.entailment)
-    if best_entail.scores.entailment >= t.entail:
-        return Status.SUPPORTED, best_entail
+    supporting = [
+        e for e in evidence
+        if e.scores.entailment >= t.entail
+        and not (claim and support_problem(claim, e.premise))
+    ]
+    if supporting:
+        return Status.SUPPORTED, max(supporting, key=lambda e: e.scores.entailment)
 
     best_contra = max(evidence, key=lambda e: e.scores.contradiction)
     if (
@@ -428,6 +438,14 @@ def decide(evidence: list[EvidenceScore], t: Thresholds) -> tuple[Status, Eviden
     ):
         return Status.CONTRADICTED, best_contra
     return Status.NOT_FOUND, best_entail
+
+
+def judge(claim: str, evidence: list[EvidenceScore], t: Thresholds) -> ClaimVerdict:
+    status, best = decide(evidence, t, claim)
+    note = ""
+    if status is Status.NOT_FOUND and best is not None and best.scores.entailment >= t.entail:
+        note = support_problem(claim, best.premise)
+    return ClaimVerdict(claim=claim, status=status, best=best, evidence=evidence, note=note)
 
 
 def summarize(verdicts: list[ClaimVerdict]) -> tuple[float | None, float | None, float | None]:
@@ -449,8 +467,7 @@ def _model_support_rate(
             for item in verdict.evidence
             if model_name in item.model_scores
         ]
-        status, best = decide(model_evidence, thresholds)
-        model_verdicts.append(ClaimVerdict(verdict.claim, status, best, model_evidence))
+        model_verdicts.append(judge(verdict.claim, model_evidence, thresholds))
     return summarize(model_verdicts)[0]
 
 
@@ -494,8 +511,7 @@ def rethreshold(result: Verification, thresholds: Thresholds) -> Verification:
     """Update the claim labels using the scores already saved in the result."""
     verdicts = []
     for verdict in result.verdicts:
-        status, best = decide(verdict.evidence, thresholds)
-        verdicts.append(ClaimVerdict(verdict.claim, status, best, verdict.evidence))
+        verdicts.append(judge(verdict.claim, verdict.evidence, thresholds))
 
     # The combined headline score is the 50/50 average of both component support
     # rates. Per-claim labels still come from the blended NLI probabilities.
@@ -603,8 +619,7 @@ def verify_claim(
         for (chunk, context, source, combined_score, lexical_score), score, details
         in zip(evidence_inputs, scores, component_details)
     ]
-    status, best = decide(evidence, thresholds)
-    return ClaimVerdict(claim=claim, status=status, best=best, evidence=evidence)
+    return judge(claim, evidence, thresholds)
 
 
 def verify_answer(
@@ -617,7 +632,7 @@ def verify_answer(
     max_evidence: int = 8,
 ) -> Verification:
     start = time.perf_counter()
-    claims = extract_claims(rag_answer.question, rag_answer.answer, llm)
+    claims, notices = extract_claims_with_notices(rag_answer.question, rag_answer.answer, llm)
     verdicts = [
         verify_claim(
             claim, index, nli, thresholds,
@@ -625,6 +640,10 @@ def verify_answer(
         )
         for claim in claims
     ]
+    if getattr(nli, "notice", ""):
+        notices.append(nli.notice)
+    elif getattr(getattr(nli, "deberta", None), "notice", ""):
+        notices.append(nli.deberta.notice)
     faithfulness, contradiction_rate, coverage = summarize(verdicts)
     deberta_rate, textcnn_rate = _combined_support_rates(verdicts, thresholds)
     deberta_weight = float(getattr(nli, "deberta_weight", 0.5))
@@ -653,4 +672,5 @@ def verify_answer(
         ensemble_deberta_weight=deberta_weight,
         ensemble_textcnn_weight=textcnn_weight,
         is_ensemble=is_ensemble,
+        notices=tuple(notices),
     )

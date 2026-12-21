@@ -6,7 +6,9 @@ numpy==1.26.4
 pyarrow==25.0.1
 pandas==2.3.3
 faiss-cpu>=1.8,<2
-torch==2.5.1
+# CPU-only PyTorch on Linux (Streamlit Cloud). The default Linux wheel adds GBs of GPU libraries.
+torch @ https://download.pytorch.org/whl/cpu/torch-2.5.1%2Bcpu-cp312-cp312-linux_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.12"
+torch==2.5.1 ; sys_platform != "linux" or platform_machine != "x86_64" or python_version != "3.12"
 sentence-transformers==3.3.1
 transformers==4.45.2
 sentencepiece==0.2.0

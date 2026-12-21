@@ -73,46 +73,50 @@ def fetch_live_wikipedia_chunks(
     if not titles:
         return []
 
-    extract_response = client.get(
-        API_URL,
-        params={
-            "action": "query",
-            "prop": "extracts|info",
-            "explaintext": 1,
-            "exsectionformat": "wiki",
-            "exchars": MAX_EXTRACT_CHARS,
-            "inprop": "url",
-            "redirects": 1,
-            "titles": "|".join(titles),
-            "format": "json",
-            "formatversion": 2,
-        },
-        headers=headers,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
-    extract_response.raise_for_status()
-    extract_data = extract_response.json()
-
     chunks: list[Chunk] = []
-    pages = extract_data.get("query", {}).get("pages", [])
-    for page in pages:
-        title = str(page.get("title", "")).strip()
-        text = str(page.get("extract", "")).strip()
-        if not title or not text or page.get("missing"):
-            continue
-        url = str(page.get("fullurl") or (
-            "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
-        ))
-        page_chunks = chunk_article(
-            title=title,
-            url=url,
-            text=text[:MAX_EXTRACT_CHARS],
-            slug=f"live-{slugify(title)}",
-            max_words=140,
-            overlap_words=24,
+    pages: list[dict] = []
+    # One request per title: the API returns only one full-article extract at a
+    # time, and its "exchars" option is capped at 1,200 characters.
+    for wanted in titles:
+        extract_response = client.get(
+            API_URL,
+            params={
+                "action": "query",
+                "prop": "extracts|info",
+                "explaintext": 1,
+                "exsectionformat": "wiki",
+                "inprop": "url",
+                "redirects": 1,
+                "titles": wanted,
+                "format": "json",
+                "formatversion": 2,
+            },
+            headers=headers,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        # Keep the live payload compact enough for a Streamlit Cloud request.
-        chunks.extend(page_chunks[:24])
+        extract_response.raise_for_status()
+        for page in extract_response.json().get("query", {}).get("pages", []):
+            title = str(page.get("title", "")).strip()
+            text = str(page.get("extract", "")).strip()
+            if (
+                not title or not text or page.get("missing")
+                or any(title == seen.get("title") for seen in pages)
+            ):
+                continue
+            pages.append(page)
+            url = str(page.get("fullurl") or (
+                "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
+            ))
+            page_chunks = chunk_article(
+                title=title,
+                url=url,
+                text=text[:MAX_EXTRACT_CHARS],
+                slug=f"live-{slugify(title)}",
+                max_words=140,
+                overlap_words=24,
+            )
+            # Keep the live payload compact enough for a Streamlit Cloud request.
+            chunks.extend(page_chunks[:24])
 
     logger.info(
         "Live Wikipedia lookup for %r returned %s pages and %s chunks.",

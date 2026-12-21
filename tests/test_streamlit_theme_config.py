@@ -26,7 +26,7 @@ def test_requirements_pin_transformers_and_deberta_tokenizer_support():
     assert "transformers==4.45.2" in requirements
     assert "sentencepiece==0.2.0" in requirements
     assert "sentence-transformers==3.3.1" in requirements
-    assert "torch==2.5.1" in requirements
+    assert any("torch-2.5.1%2Bcpu" in line for line in requirements)
     assert "numpy==1.26.4" in requirements
     assert "pyarrow==25.0.1" in requirements
     assert "pandas==2.3.3" in requirements
@@ -40,7 +40,7 @@ def test_history_view_does_not_use_dataframe_serialization():
     app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
     app_source = app_path.read_text(encoding="utf-8")
     assert "st.dataframe(" not in app_source
-    assert "Recent local run history" in app_source
+    assert "Your runs in this session" in app_source
     assert "Check an existing answer" in app_source
     assert "Search live Wikipedia" in app_source
     assert "Trust and verification layer" in app_source

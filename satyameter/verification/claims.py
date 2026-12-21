@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from satyameter.llm.base import LLMClient
+from satyameter.local_text import split_claims
 
 NOT_FOUND_MARKER = "could not find this in the knowledge base"
 MAX_CLAIMS = 15
+logger = logging.getLogger(__name__)
 CITATION_RE = re.compile(r"\s*\[\d+(?:\s*,\s*\d+)*\]")
 
 SYSTEM_PROMPT = """You break an answer into atomic factual claims for fact-checking.
@@ -52,7 +55,14 @@ def parse_claims(raw: str) -> list[str]:
                 claims = [str(item) for item in data if isinstance(item, (str, int, float))]
         except json.JSONDecodeError:
             claims = []
-    if not claims:  # fallback: bullet / numbered lines
+    if not claims and raw.lstrip().startswith(("[", "```")):
+        # A reply cut off by the token limit: keep only the complete strings.
+        for quoted in re.findall(r'"(?:[^"\\]|\\.)*"(?=\s*[,\]])', raw):
+            try:
+                claims.append(json.loads(quoted))
+            except json.JSONDecodeError:
+                continue
+    elif not claims:  # fallback: bullet / numbered lines
         for line in raw.splitlines():
             line = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)])\s*", "", line).strip().strip('",')
             if len(line.split()) >= 3:
@@ -65,13 +75,36 @@ def parse_claims(raw: str) -> list[str]:
         if claim and key not in seen:
             seen.add(key)
             cleaned.append(claim)
-    return cleaned[:MAX_CLAIMS]
+    return cleaned
 
 
-def extract_claims(question: str, answer: str, llm: LLMClient) -> list[str]:
-    """Return atomic claims from an answer. Empty if the answer says 'not found'."""
+def extract_claims_with_notices(
+    question: str, answer: str, llm: LLMClient | None
+) -> tuple[list[str], list[str]]:
+    """Return (claims, notices). Works with or without a language model."""
     if not answer.strip() or NOT_FOUND_MARKER in answer.lower():
-        return []
-    user = f"Question: {question}\nAnswer: {strip_citations(answer)}\nOutput:"
-    reply = llm.generate(SYSTEM_PROMPT, user, temperature=0.0, max_tokens=1024)
-    return parse_claims(reply)
+        return [], []
+    notices: list[str] = []
+    claims: list[str] = []
+    reply = ""
+    if llm is not None:
+        user = f"Question: {question}\nAnswer: {strip_citations(answer)}\nOutput:"
+        try:
+            reply = llm.generate(SYSTEM_PROMPT, user, temperature=0.0, max_tokens=4096)
+            claims = parse_claims(reply)
+        except Exception as exc:  # rate limit, bad key, network
+            logger.warning("Claim extraction failed: %s", exc)
+    if not claims and reply.strip() != "[]":
+        claims = [normalize_claim_text(c) for c in split_claims(strip_citations(answer))]
+        notices.append(
+            "Claims were split sentence by sentence because no language model was available. "
+            "Short sentences with one fact each give the best results."
+        )
+    if len(claims) > MAX_CLAIMS:
+        notices.append(f"Only the first {MAX_CLAIMS} of {len(claims)} claims were checked.")
+    return claims[:MAX_CLAIMS], notices
+
+
+def extract_claims(question: str, answer: str, llm: LLMClient | None) -> list[str]:
+    """Return atomic claims from an answer. Empty if the answer says 'not found'."""
+    return extract_claims_with_notices(question, answer, llm)[0]

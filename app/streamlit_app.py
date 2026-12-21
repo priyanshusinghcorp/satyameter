@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import streamlit as st
 
 from satyameter.config import get_settings
+from satyameter.layer import overall_verdict
 from satyameter.modes import MODE_CONFIGS, get_mode_config
 from satyameter.storage import SQLiteStore, format_ist_timestamp
 from satyameter.ingestion.live_wikipedia import fetch_live_wikipedia_chunks
@@ -35,8 +36,9 @@ st.set_page_config(
 
 # Streamlit Cloud secrets are supported, while local development uses .env.
 try:
-    if "GROQ_API_KEY" in st.secrets:
-        os.environ.setdefault("GROQ_API_KEY", st.secrets["GROQ_API_KEY"])
+    for name in ("GROQ_API_KEY", "GROQ_MODEL", "LLM_BACKEND", "NLI_MODEL", "WIKI_CONTACT"):
+        if name in st.secrets and str(st.secrets[name]).strip():
+            os.environ.setdefault(name, str(st.secrets[name]).strip())
 except Exception:
     pass
 
@@ -318,6 +320,14 @@ def render_verdict(verdict, verifier_label: str) -> None:
         st.caption("No evidence passage was retrieved for this claim.")
 
 
+has_llm = settings.llm_backend != "groq" or bool(os.getenv("GROQ_API_KEY"))
+
+
+def safe_markdown(text: str) -> str:
+    """Stop model or source text loading remote images or turning prices into maths."""
+    return text.replace("![", "[").replace("$", "\\$")
+
+
 # Sidebar controls
 with st.sidebar:
     st.markdown("## SATYAMETER")
@@ -424,6 +434,11 @@ with st.sidebar:
     st.caption("Designed for CPU inference")
 
 # Page header
+if not has_llm:
+    st.info(
+        "No Groq key found. Checking pasted answers still works (claims are split by sentence). "
+        "Questions are answered by quoting the sources. Add GROQ_API_KEY in Secrets for written answers."
+    )
 st.markdown(
     "<div class='satyameter-hero'>"
     "<div class='satyameter-mark'>EVIDENCE-FIRST AI</div>"
@@ -624,6 +639,7 @@ if request_kind:
             st.session_state["input_kind"] = request_kind
             st.session_state["total_elapsed"] = total_elapsed
             st.session_state["run_id"] = run_id
+            st.session_state.setdefault("my_run_ids", []).append(run_id)
             st.session_state["verifier_description"] = verifier_label
             st.session_state["verifier_key"] = verifier_key
             st.session_state["live_article_count"] = len({chunk.doc_title for chunk in live_chunks})
@@ -663,7 +679,12 @@ if "answer" in st.session_state:
             st.caption("Rewritten retrieval query")
             st.caption(answer.rewritten_query)
     with st.container(border=True):
-        st.markdown(answer.answer or "(The language model returned an empty answer.)")
+        if input_kind == "provided":
+            st.text(answer.answer)
+        else:
+            st.markdown(safe_markdown(answer.answer or "(The language model returned an empty answer.)"))
+    for notice in [*answer.notices, *(original.notices if original else ())]:
+        st.warning(notice)
 
     live_count = st.session_state.get("live_article_count", 0)
     user_source_count = st.session_state.get("user_source_chunk_count", 0)
@@ -693,6 +714,10 @@ if "answer" in st.session_state:
     else:
         result = rethreshold(original, thresholds)
         st.markdown("### Verification overview")
+        code, message = overall_verdict(result)
+        banner = {"SUPPORTED": st.success, "CONFLICTS_WITH_SOURCES": st.error,
+                  "PARTLY_SUPPORTED": st.warning}.get(code, st.info)
+        banner(f"**{code.replace('_', ' ').title()}.** {message}")
         if result.is_ensemble:
             score_cols = st.columns(3)
             score_cols[0].metric("Combined 50/50 score", percent(result.faithfulness))
@@ -736,6 +761,8 @@ if "answer" in st.session_state:
                     render_verdict(
                         verdict, st.session_state.get("verifier_description", "Selected verifier")
                     )
+                    if verdict.note:
+                        st.caption(f"Support withheld: {verdict.note}")
                     if verdict.status is Status.NOT_FOUND:
                         st.caption(
                             "The retrieved sources did not provide enough evidence for this claim. "
@@ -772,13 +799,16 @@ if "answer" in st.session_state:
         )
 
 # Local run history
-with st.expander("Recent local run history"):
+with st.expander("Your runs in this session"):
     try:
-        history = SQLiteStore(settings.history_path).recent_runs(10)
+        mine = set(st.session_state.get("my_run_ids", []))
+        history = [
+            row for row in SQLiteStore(settings.history_path).recent_runs(100)
+            if row["run_id"] in mine
+        ][:10]
         if history:
             st.caption(
-                "The latest runs are stored in a local SQLite database. "
-                "This view uses regular Streamlit elements, so it does not need pandas or PyArrow."
+                "Only runs from this browser session are shown, so other visitors cannot see your questions."
             )
             for row in history:
                 with st.container(border=True):

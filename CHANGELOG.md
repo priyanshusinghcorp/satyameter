@@ -1,5 +1,14 @@
 # Changelog
 
+## Fact-check layer and deployment fixes (December 2026)
+
+- Fixed live Wikipedia search, which requested an unsupported extract length for several pages at once.
+- Fixed Streamlit Cloud install: CPU-only PyTorch instead of the multi-gigabyte GPU build.
+- Added number, date and name checks so a verifier cannot approve a wrong year on its own.
+- Added fallbacks for a missing Groq key, a failed language model and a failed NLI model.
+- Fixed truncated claim lists, unclosed SQLite connections and run history shared between visitors.
+- Added `satyameter.layer.check_answer`, an overall verdict and DEPLOY.md.
+
 ## Repository cleanup and reliability update
 
 - Removed the duplicated nested copy of the project and kept one active application/package tree.

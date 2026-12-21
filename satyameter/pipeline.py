@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import logging
+
 from satyameter.config import Settings, get_settings
 from satyameter.generation.rag import RagAnswer, answer_question
 from satyameter.llm import get_llm
+from satyameter.verification.fallback import ResilientNLI
 from satyameter.retrieval.index import SentenceTransformerEmbedder, VectorIndex
 from satyameter.verification.factory import (
     build_deberta_verifier, build_textcnn_verifier, build_ensemble_verifier, verifier_description,
 )
 from satyameter.verification.textcnn import TextCNN
 from satyameter.verification.verifier import Thresholds, Verification, verify_answer
+
+logger = logging.getLogger(__name__)
 
 UNGUARDED_SYSTEM = (
     "You are a helpful assistant. Answer the question concisely "
@@ -23,10 +28,15 @@ class Satyameter:
         self.settings = settings or get_settings()
         s = self.settings
         self.index = index or VectorIndex.load(s.index_dir, SentenceTransformerEmbedder(s.embed_model))
-        self.llm = llm or get_llm(s)
+        self.llm = llm
+        if self.llm is None:
+            try:
+                self.llm = get_llm(s)
+            except RuntimeError as exc:  # no key: verification still works
+                logger.warning("Running without a language model: %s", exc)
         # Each mode selects its own verifier. The combined mode uses an equal
         # 50/50 split for its component support-rate score and NLI probabilities.
-        self.deberta = nli or build_deberta_verifier(s)
+        self.deberta = nli or ResilientNLI(build_deberta_verifier(s))
         self.textcnn = textcnn or TextCNN(
             s.textcnn_checkpoint, s.textcnn_vocab, cpu_threads=s.cpu_threads
         )
@@ -49,6 +59,8 @@ class Satyameter:
 
     def answer_unguarded(self, question: str) -> RagAnswer:
         """Baseline: the LLM answers from memory, with no retrieval."""
+        if self.llm is None:
+            raise ValueError("The unguarded baseline needs a language model. Add GROQ_API_KEY or pick a guarded mode.")
         reply = self.llm.generate(UNGUARDED_SYSTEM, question, temperature=0.0, max_tokens=1024)
         return RagAnswer(question, reply, [], self.llm.name)
 
