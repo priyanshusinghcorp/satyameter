@@ -888,8 +888,10 @@ st.caption(
     "Satyameter is an academic project. Review the cited passages before relying on an important claim. "
     "The local history database may be cleared by a Streamlit Cloud restart or redeployment."
 )
-from datetime import datetime
-st.markdown(
-    f"<div style='text-align: center;'>© {datetime.now().year} Priyanshu Singh. All rights reserved.</div>",
-    unsafe_allow_html=True,
+current_year = datetime.now().year
+html = (
+    f"<div style='text-align: center; padding: 1rem; color: var(--st-text-color); "
+    f"background: var(--st-secondary-background-color); border-radius: 10px; margin-top: 1rem;'>"
+    f"© {current_year} Priyanshu Singh. All rights reserved.</div>"
 )
+st.markdown(html, unsafe_allow_html=True)
