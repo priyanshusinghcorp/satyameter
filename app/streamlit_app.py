@@ -44,8 +44,7 @@ except Exception:
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
-MAX_SESSION_RUNS_PER_HOUR = 10
-SESSION_WINDOW_SECONDS = 60 * 60
+SESSION_WINDOW_SECONDS = 3600
 MAX_USER_SOURCE_CHARS = 20_000
 
 # Keep the layout simple and let Streamlit colours come from config.toml.
@@ -238,11 +237,7 @@ def load_saved_nli_benchmark() -> dict:
         return {}
 
 
-# Calculate the per-session allowance before rendering submit buttons below.
-used_requests = len(recent_session_requests())
-requests_remaining = MAX_SESSION_RUNS_PER_HOUR - used_requests
-
-
+# Calculate before rendering submit buttons below.
 def render_verdict(verdict, verifier_label: str) -> None:
     meta = STATUS_META[verdict.status]
     st.markdown(
@@ -431,11 +426,6 @@ with st.sidebar:
         "Guarded RAG + CNN always uses a fixed 50/50 split: half of the RAG/DeBERTa support rate "
         "plus half of the TextCNN support rate on the same RAG-generated answer. This is an experimental score, not calibrated accuracy."
     )
-    used_requests = len(recent_session_requests())
-    st.caption(
-        f"Session limit: {used_requests}/{MAX_SESSION_RUNS_PER_HOUR} runs in the last hour. "
-        "This is a light per-session limit, not account-level protection."
-    )
     st.caption("Evidence: saved corpus + live English Wikipedia + optional pasted source text")
     st.caption("Designed for CPU inference")
 
@@ -503,7 +493,6 @@ with ask_tab:
             key="ask_and_verify_button",
             disabled=(
                 not bool(ask_question.strip())
-                or requests_remaining <= 0
                 or (verifier_key in {"textcnn", "ensemble"} and not cnn_ready)
             ),
         )
@@ -557,7 +546,6 @@ with verify_tab:
             key="verify_existing_answer_button",
             disabled=(
                 not bool(check_question.strip() and check_answer.strip())
-                or requests_remaining <= 0
                 or not run_verification
                 or (verifier_key in {"textcnn", "ensemble"} and not cnn_ready)
             ),
@@ -591,8 +579,6 @@ elif verify_clicked:
 else:
     request_source_text = ""
 
-if requests_remaining <= 0:
-    st.warning("This browser session has reached its hourly run limit. Try again after the window resets.")
 if verify_clicked and not run_verification:
     st.warning("The unguarded baseline does not run verification. Select Guarded RAG, CNN Verification, or Guarded RAG + CNN in the sidebar.")
     request_kind = None
@@ -600,8 +586,6 @@ if verify_clicked and not run_verification:
 if request_kind:
     if len(request_question) > settings.max_question_chars:
         st.error(f"Keep the question under {settings.max_question_chars} characters.")
-    elif requests_remaining <= 0:
-        st.warning("No runs are available in this browser session right now.")
     else:
         record_session_request()
         try:
@@ -903,4 +887,9 @@ st.divider()
 st.caption(
     "Satyameter is an academic project. Review the cited passages before relying on an important claim. "
     "The local history database may be cleared by a Streamlit Cloud restart or redeployment."
+)
+from datetime import datetime
+st.markdown(
+    f"<div style='text-align: center;'>© {datetime.now().year} Priyanshu Singh. All rights reserved.</div>",
+    unsafe_allow_html=True,
 )

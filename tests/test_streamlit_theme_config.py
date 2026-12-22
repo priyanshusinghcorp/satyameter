@@ -46,5 +46,4 @@ def test_history_view_does_not_use_dataframe_serialization():
     assert "Trust and verification layer" in app_source
     assert "Reference text" in app_source
     assert "RAG / DeBERTa support" in app_source
-    # The Streamlit page reads this value in the submit-button definitions.
-    assert app_source.index("requests_remaining =") < app_source.index("ask_clicked = st.button(")
+    # Session limit removed - no requests_remaining check
