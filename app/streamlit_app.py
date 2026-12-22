@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import streamlit as st
+import streamlit as st  # pyright: ignore[reportMissingImports]
 
 from satyameter.config import get_settings
 from satyameter.layer import overall_verdict
