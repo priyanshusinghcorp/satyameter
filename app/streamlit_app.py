@@ -324,8 +324,14 @@ has_llm = settings.llm_backend != "groq" or bool(os.getenv("GROQ_API_KEY"))
 
 
 def safe_markdown(text: str) -> str:
-    """Stop model or source text loading remote images or turning prices into maths."""
-    return text.replace("![", "[").replace("$", "\\$")
+    """Stop model or source text loading remote images, turning prices into maths, or injecting HTML."""
+    import html
+    escaped = html.escape(text)
+    # Prevent markdown images: ![...](...) -> [...](...)
+    escaped = escaped.replace("![", "[")
+    # Prevent LaTeX math: $...$ -> \$...$
+    escaped = escaped.replace("$", "\\$")
+    return escaped
 
 
 # Sidebar controls

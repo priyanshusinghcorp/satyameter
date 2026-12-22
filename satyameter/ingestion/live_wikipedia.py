@@ -75,8 +75,8 @@ def fetch_live_wikipedia_chunks(
 
     chunks: list[Chunk] = []
     pages: list[dict] = []
-    # One request per title: the API returns only one full-article extract at a
-    # time, and its "exchars" option is capped at 1,200 characters.
+# One request per title: the API returns only one full-article extract at a
+# time. The full extract is fetched and truncated locally.
     for wanted in titles:
         extract_response = client.get(
             API_URL,
