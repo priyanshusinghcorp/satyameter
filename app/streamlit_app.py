@@ -44,7 +44,6 @@ except Exception:
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
-SESSION_WINDOW_SECONDS = 3600
 MAX_USER_SOURCE_CHARS = 20_000
 
 # Keep the layout simple and let Streamlit colours come from config.toml.
@@ -137,21 +136,6 @@ def safe_source_url(value: str | None) -> str | None:
     # the URL inside a Markdown link. Query strings and fragments are not needed.
     safe_path = quote(parsed.path, safe="/%:@-._~!$&'*+,;=%")
     return urlunsplit(("https", host, safe_path, "", ""))
-
-
-def recent_session_requests() -> list[float]:
-    """Return this browser session's run times from the last hour."""
-    now = time.time()
-    history = st.session_state.get("request_history", [])
-    history = [stamp for stamp in history if now - stamp < SESSION_WINDOW_SECONDS]
-    st.session_state["request_history"] = history
-    return history
-
-
-def record_session_request() -> None:
-    history = recent_session_requests()
-    history.append(time.time())
-    st.session_state["request_history"] = history
 
 
 STATUS_META = {
@@ -265,6 +249,8 @@ def render_verdict(verdict, verifier_label: str) -> None:
                         st.caption("Decision evidence: this passage produced the strongest entailment score.")
                     elif verdict.status is Status.CONTRADICTED:
                         st.warning("Decision evidence: this passage produced the strongest contradiction score.")
+                    elif verdict.note:
+                        st.caption(f"Verification check withheld a verdict: {verdict.note}")
                     else:
                         st.caption("Best available candidate: its entailment score is still below the support threshold.")
                 source_url = safe_source_url(chunk.url)
@@ -320,7 +306,6 @@ has_llm = settings.llm_backend != "groq" or bool(os.getenv("GROQ_API_KEY"))
 
 def safe_markdown(text: str) -> str:
     """Stop model or source text loading remote images, turning prices into maths, or injecting HTML."""
-    import html
     escaped = html.escape(text)
     # Prevent markdown images: ![...](...) -> [...](...)
     escaped = escaped.replace("![", "[")
@@ -587,7 +572,6 @@ if request_kind:
     if len(request_question) > settings.max_question_chars:
         st.error(f"Keep the question under {settings.max_question_chars} characters.")
     else:
-        record_session_request()
         try:
             with st.spinner("Searching evidence and checking the answer…"):
                 started = time.perf_counter()
@@ -730,7 +714,7 @@ if "answer" in st.session_state:
                 if result.is_ensemble
                 else "Share of answer claims supported by retrieved evidence"
             )
-            st.progress(result.faithfulness, text=score_text)
+            st.progress(max(0.0, min(1.0, float(result.faithfulness))), text=score_text)
             if (
                 result.is_ensemble
                 and result.deberta_support_rate is not None
@@ -752,7 +736,7 @@ if "answer" in st.session_state:
                         verdict, st.session_state.get("verifier_description", "Selected verifier")
                     )
                     if verdict.note:
-                        st.caption(f"Support withheld: {verdict.note}")
+                        st.caption(f"Verdict check: {verdict.note}")
                     if verdict.status is Status.NOT_FOUND:
                         st.caption(
                             "The retrieved sources did not provide enough evidence for this claim. "
@@ -890,9 +874,9 @@ st.caption(
 )
 from datetime import datetime
 current_year = datetime.now().year
-html = (
+footer_html = (
     f"<div style='text-align: center; padding: 1rem; color: var(--st-text-color); "
     f"background: var(--st-secondary-background-color); border-radius: 10px; margin-top: 1rem;'>"
     f"© {current_year} Priyanshu Singh. All rights reserved.</div>"
 )
-st.markdown(html, unsafe_allow_html=True)
+st.markdown(footer_html, unsafe_allow_html=True)

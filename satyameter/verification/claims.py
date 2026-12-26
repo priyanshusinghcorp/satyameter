@@ -7,7 +7,7 @@ import logging
 import re
 
 from satyameter.llm.base import LLMClient
-from satyameter.local_text import split_claims
+from satyameter.local_text import normalize_text, split_claims
 
 NOT_FOUND_MARKER = "could not find this in the knowledge base"
 MAX_CLAIMS = 15
@@ -34,14 +34,20 @@ def strip_citations(text: str) -> str:
 
 
 def normalize_claim_text(text: str) -> str:
-    """Repair compact month/day strings sometimes emitted by claim extraction."""
-    claim = " ".join(str(text).split())
+    """Clean Unicode quirks and fix compact month/day strings from extraction."""
+    claim = " ".join(normalize_text(text).split())
     months = (
         "January|February|March|April|May|June|July|August|September|"
         "October|November|December"
     )
     claim = re.sub(rf"\b({months})(\d{{1,2}})\b", r"\1 \2", claim, flags=re.IGNORECASE)
     return claim.strip()
+
+
+def _strip_code_fence(raw: str) -> str:
+    text = raw.strip()
+    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    return match.group(1).strip() if match else text
 
 
 def parse_claims(raw: str) -> list[str]:
@@ -55,14 +61,15 @@ def parse_claims(raw: str) -> list[str]:
                 claims = [str(item) for item in data if isinstance(item, (str, int, float))]
         except json.JSONDecodeError:
             claims = []
-    if not claims and raw.lstrip().startswith(("[", "```")):
+    stripped = _strip_code_fence(raw)
+    if not claims and ("[" in stripped and stripped.lstrip().startswith("[") or raw.lstrip().startswith("```")):
         # A reply cut off by the token limit: keep only the complete strings.
-        for quoted in re.findall(r'"(?:[^"\\]|\\.)*"(?=\s*[,\]])', raw):
+        for quoted in re.findall(r'"(?:[^"\\]|\\.)*"(?=\s*[,\]])', stripped):
             try:
                 claims.append(json.loads(quoted))
             except json.JSONDecodeError:
                 continue
-    elif not claims:  # fallback: bullet / numbered lines
+    elif not claims and not re.search(r"\[\s*\]", stripped):  # fallback: bullet / numbered lines
         for line in raw.splitlines():
             line = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)])\s*", "", line).strip().strip('",')
             if len(line.split()) >= 3:
@@ -87,17 +94,26 @@ def extract_claims_with_notices(
     notices: list[str] = []
     claims: list[str] = []
     reply = ""
+    llm_failed = False
     if llm is not None:
         user = f"Question: {question}\nAnswer: {strip_citations(answer)}\nOutput:"
         try:
             reply = llm.generate(SYSTEM_PROMPT, user, temperature=0.0, max_tokens=4096)
             claims = parse_claims(reply)
         except Exception as exc:  # rate limit, bad key, network
+            llm_failed = True
             logger.warning("Claim extraction failed: %s", exc)
-    if not claims and reply.strip() != "[]":
+    explicitly_empty = _strip_code_fence(reply) == "[]"
+    if not claims and not explicitly_empty:
         claims = [normalize_claim_text(c) for c in split_claims(strip_citations(answer))]
+        if llm is None:
+            reason = "no language model was configured"
+        elif llm_failed:
+            reason = "the language model call failed"
+        else:
+            reason = "the language model reply could not be parsed as claims"
         notices.append(
-            "Claims were split sentence by sentence because no language model was available. "
+            f"Claims were split sentence by sentence because {reason}. "
             "Short sentences with one fact each give the best results."
         )
     if len(claims) > MAX_CLAIMS:

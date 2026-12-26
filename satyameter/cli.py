@@ -167,11 +167,14 @@ def cmd_verify(args) -> int:
     print("Claim-by-claim verification:")
     for verdict in result.verdicts:
         print(f"\n  {LABELS[verdict.status.value]} {verdict.claim}")
+        if verdict.note:
+            print(f"      note: {verdict.note}")
         _print_evidence(verdict)
+    fmt = lambda v: "n/a" if v is None else f"{v:.0%}"
     print(
-        f"\nFaithfulness: {result.faithfulness:.0%}   "
-        f"Contradicted: {result.contradiction_rate:.0%}   "
-        f"Coverage: {result.coverage:.0%}   ({result.latency_s:.1f}s)"
+        f"\nFaithfulness: {fmt(result.faithfulness)}   "
+        f"Contradicted: {fmt(result.contradiction_rate)}   "
+        f"Coverage: {fmt(result.coverage)}   ({result.latency_s:.1f}s)"
     )
     return 0
 
@@ -190,6 +193,8 @@ def cmd_check_claim(args) -> int:
         claim_k=args.k, max_evidence=s.max_evidence
     )
     print(f"\n{LABELS[verdict.status.value]} {verdict.claim}")
+    if verdict.note:
+        print(f"      note: {verdict.note}")
     _print_evidence(verdict)
     print(f"\nChecked {len(verdict.evidence)} evidence chunks:")
     for e in verdict.evidence:

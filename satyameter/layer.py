@@ -51,14 +51,20 @@ def check_answer(question: str, answer: str, *, live_search: bool = True, pipeli
         "verdict": code,
         "message": message,
         "support_rate": result.faithfulness,
+        "contradiction_rate": result.contradiction_rate,
+        "coverage": result.coverage,
         "notices": [*notices, *result.notices],
         "claims": [
             {
                 "claim": v.claim,
                 "status": v.status.value,
                 "note": v.note,
+                "entailment": v.best.scores.entailment if v.best else None,
+                "contradiction": v.best.scores.contradiction if v.best else None,
+                "neutral": v.best.scores.neutral if v.best else None,
                 "source": v.best.chunk.doc_title if v.best else None,
                 "url": v.best.chunk.url if v.best else None,
+                "evidence_snippet": v.best.chunk.text[:300] if v.best else None,
             }
             for v in result.verdicts
         ],

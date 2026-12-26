@@ -10,8 +10,9 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from satyameter.ingestion.chunker import Chunk
+from satyameter.local_text import normalize_text
 from satyameter.verification.claims import extract_claims_with_notices
-from satyameter.verification.guards import support_problem
+from satyameter.verification.guards import contradiction_problem, support_problem
 from satyameter.verification.nli import NLIScores
 
 
@@ -27,35 +28,47 @@ MONTHS = {
     "january", "february", "march", "april", "may", "june", "july", "august",
     "september", "october", "november", "december",
 }
+MONTH_NUMBERS = {
+    "01": "january", "02": "february", "03": "march", "04": "april",
+    "05": "may", "06": "june", "07": "july", "08": "august",
+    "09": "september", "10": "october", "11": "november", "12": "december",
+}
 # Lightweight lexical equivalents help date/event claims retrieve passages whose
 # wording differs from the claim (e.g. "returned" vs. "splashdown"). These
 # equivalents only affect candidate retrieval; NLI still makes the verdict.
-TERM_ALIASES = {
-    "return": {"return", "returned", "returning", "splashdown", "splashed", "recovered", "recovery"},
-    "returned": {"return", "returned", "returning", "splashdown", "splashed", "recovered", "recovery"},
-    "returning": {"return", "returned", "returning", "splashdown", "splashed", "recovered", "recovery"},
-    "splashdown": {"return", "returned", "returning", "splashdown", "splashed", "recovered", "recovery"},
-    "launched": {"launch", "launched", "launching", "liftoff", "lifted"},
-    "launch": {"launch", "launched", "launching", "liftoff", "lifted"},
-    "landed": {"land", "landed", "landing", "touchdown"},
-    "landing": {"land", "landed", "landing", "touchdown"},
-}
+_ALIAS_GROUPS = (
+    {"return", "returned", "returning", "splashdown", "splashed", "recovered", "recovery"},
+    {"launch", "launched", "launching", "liftoff", "lifted"},
+    {"land", "landed", "landing", "touchdown"},
+    {"discover", "discovered", "discovering", "discovery"},
+    {"invent", "invented", "inventing", "invention"},
+    {"build", "built", "building", "construct", "constructed"},
+    {"win", "won", "winning", "awarded", "received"},
+    {"write", "wrote", "written", "writing", "authored", "composed"},
+    {"born", "birth"},
+    {"die", "died", "death", "dead"},
+    {"found", "founded", "established", "created"},
+)
+TERM_ALIASES: dict[str, set[str]] = {}
+for _group in _ALIAS_GROUPS:
+    for _word in _group:
+        TERM_ALIASES[_word] = _group
 
 
 def is_negated(claim: str) -> bool:
     """True if the claim asserts an absence ('never', 'did not'...)."""
-    return bool(NEGATION_RE.search(claim))
+    return bool(NEGATION_RE.search(normalize_text(claim)))
 
 
 def _tokens(text: str) -> set[str]:
-    return {token.lower() for token in TOKEN_RE.findall(text)}
+    return {token.lower() for token in TOKEN_RE.findall(normalize_text(text))}
 
 
 def _query_terms(claim: str) -> list[str]:
     """Keep informative words, dates and numbers; discard grammatical glue."""
     terms = []
     seen = set()
-    for token in TOKEN_RE.findall(claim.lower()):
+    for token in TOKEN_RE.findall(normalize_text(claim).lower()):
         if token in STOPWORDS or (len(token) == 1 and not token.isdigit()) or token in seen:
             continue
         seen.add(token)
@@ -65,7 +78,7 @@ def _query_terms(claim: str) -> list[str]:
 
 def _claim_date(claim: str):
     """Extract a month/day/year constraint without treating unrelated dates as matches."""
-    text = claim.lower().replace("–", "-").replace("—", "-")
+    text = normalize_text(claim).lower()
     month_pattern = "|".join(sorted(MONTHS, key=len, reverse=True))
     match = re.search(
         rf"\b({month_pattern})\s*(?:(\d{{1,2}})\s*-\s*)?(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
@@ -80,29 +93,31 @@ def _claim_date(claim: str):
     )
     if match:
         return match.group(2), match.group(1), match.group(3)
+    # Accept ISO dates like 1969-07-24.
+    match = re.search(r"\b(\d{4})-(0[1-9]|1[0-2])-(\d{1,2})\b", text)
+    if match:
+        return MONTH_NUMBERS[match.group(2)], str(int(match.group(3))), match.group(1)
     return None
 
 
 def _date_match_score(claim_date, haystack_text: str) -> float:
     """Return 1.0 for the exact date, 0.75 for month/day without the year."""
     month, day, year = claim_date
-    normalized = haystack_text.lower().replace("–", "-").replace("—", "-")
-    month_day = re.search(
+    normalized = normalize_text(haystack_text).lower()
+    patterns = (
         rf"\b{re.escape(month)}\s*(?:(?:\d{{1,2}})\s*-\s*)?{re.escape(day)}(?:st|nd|rd|th)?\b",
-        normalized,
+        rf"\b{re.escape(day)}(?:st|nd|rd|th)?\s*{re.escape(month)}\b",
     )
-    if not month_day:
-        # Day-month form.
-        month_day = re.search(
-            rf"\b{re.escape(day)}(?:st|nd|rd|th)?\s*{re.escape(month)}\b",
-            normalized,
-        )
-    if not month_day:
-        return 0.0
-    if not year:
-        return 1.0
-    nearby = normalized[month_day.start():month_day.end() + 12]
-    return 1.0 if re.search(rf"\b{re.escape(year)}\b", nearby) else 0.75
+    best = 0.0
+    for pattern in patterns:
+        for match in re.finditer(pattern, normalized):
+            if not year:
+                return 1.0
+            nearby = normalized[match.start():match.end() + 12]
+            if re.search(rf"\b{re.escape(year)}\b", nearby):
+                return 1.0
+            best = max(best, 0.75)
+    return best
 
 
 def _lexical_score(
@@ -268,7 +283,9 @@ def _candidate_pool(claim: str, index, answer_hits: list | None, claim_k: int):
 
         dense_score = record["dense_score"]
         if dense_score is None:
-            combined = lexical_score
+            # Lexical-only candidates were not in the dense top pool, so use a
+            # neutral fallback rather than letting them outrank strong dual matches.
+            combined = 0.60 * lexical_score + 0.40 * 0.50
         else:
             # Cosine scores are mapped to [0, 1] before blending with the
             # keyword score. Exact dates and numbers still get useful weight.
@@ -315,13 +332,59 @@ def _adjacent_context(index, primary: Chunk, claim: str, max_neighbors: int = 1)
         if relevance < 0.12:
             continue
         neighbor_words = len(neighbor.text.split())
-        if word_count + neighbor_words > 210:
+        if word_count + neighbor_words > 260:
             continue
         selected.append(neighbor)
         word_count += neighbor_words
         if len(selected) >= max_neighbors:
             break
     return sorted(selected, key=lambda chunk: chunk.chunk_index)
+
+
+def _focus_premise(chunk: Chunk, context_chunks: list[Chunk], claim: str) -> str:
+    """Keep NLI premises concise on long Wikipedia chunks while preserving context.
+
+    MNLI cross-encoders were trained on short premises and often emit spurious
+    contradictions on long multi-topic paragraphs. For chunks over ~100 words,
+    keep the opening sentence plus the sentences with the strongest term match
+    (in original order), keeping the full text untouched for display.
+    """
+    from satyameter.local_text import split_sentences
+
+    def _trim(part: Chunk) -> str:
+        words = part.text.split()
+        if len(words) <= 100:
+            return part.embed_text
+        sentences = split_sentences(part.text)
+        if len(sentences) <= 4:
+            return part.embed_text
+        query = set(_query_terms(claim))
+        expanded = set(query)
+        for term in tuple(query):
+            expanded.update(TERM_ALIASES.get(term, ()))
+        date_constraint = _claim_date(claim)
+        if date_constraint:
+            expanded.update(t for t in date_constraint if t)
+
+        scored = []
+        for idx, sentence in enumerate(sentences):
+            if idx == 0:
+                continue  # always keep opening sentence for subject/topic context
+            sent_tokens = _tokens(sentence)
+            overlap = len(sent_tokens & expanded)
+            date_bonus = (
+                2.0 * _date_match_score(date_constraint, sentence)
+                if date_constraint else 0.0
+            )
+            scored.append((overlap + date_bonus, idx))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        keep = {0}
+        for _score, idx in scored[:3]:
+            keep.add(idx)
+        chosen = " ".join(sentences[idx] for idx in sorted(keep))
+        return f"{part.doc_title} ({part.section}): {chosen}"
+
+    return "\n\n".join(_trim(part) for part in [chunk, *context_chunks])
 
 
 class Status(str, Enum):
@@ -416,35 +479,49 @@ def decide(
 ) -> tuple[Status, EvidenceScore | None]:
     """Use the NLI scores and selected thresholds to label the claim.
 
-    When the claim text is given, a passage can only support it if it also
-    passes the number, date and name checks in ``guards``.
+    When the claim text is given, a passage can only support it if it passes
+    ``support_problem``, and can only contradict it if it passes
+    ``contradiction_problem`` (so off-topic chunks cannot trigger false red flags).
     """
     if not evidence:
         return Status.NOT_FOUND, None
 
     best_entail = max(evidence, key=lambda e: e.scores.entailment)
-    supporting = [
+    support_ok = [
         e for e in evidence
-        if e.scores.entailment >= t.entail
-        and not (claim and support_problem(claim, e.premise))
+        if not (claim and support_problem(claim, e.premise))
     ]
+    supporting = [e for e in support_ok if e.scores.entailment >= t.entail]
     if supporting:
         return Status.SUPPORTED, max(supporting, key=lambda e: e.scores.entailment)
 
-    best_contra = max(evidence, key=lambda e: e.scores.contradiction)
-    if (
-        best_contra.scores.contradiction >= t.contradict
-        and best_entail.scores.entailment <= t.entail_ceiling
+    # A chunk whose entailment was disqualified (e.g. wrong year) should not
+    # suppress a legitimate contradiction from another passage.
+    best_valid_entail = max(support_ok, key=lambda e: e.scores.entailment) if support_ok else None
+    contradicting = [
+        e for e in evidence
+        if e.scores.contradiction >= t.contradict
+        and not (claim and contradiction_problem(claim, e.premise))
+    ]
+    if contradicting and (
+        best_valid_entail is None or best_valid_entail.scores.entailment <= t.entail_ceiling
     ):
-        return Status.CONTRADICTED, best_contra
+        return Status.CONTRADICTED, max(contradicting, key=lambda e: e.scores.contradiction)
     return Status.NOT_FOUND, best_entail
 
 
 def judge(claim: str, evidence: list[EvidenceScore], t: Thresholds) -> ClaimVerdict:
     status, best = decide(evidence, t, claim)
     note = ""
-    if status is Status.NOT_FOUND and best is not None and best.scores.entailment >= t.entail:
-        note = support_problem(claim, best.premise)
+    if status is Status.NOT_FOUND and evidence:
+        if best is not None and best.scores.entailment >= t.entail:
+            note = support_problem(claim, best.premise)
+        if not note:
+            best_contra = max(evidence, key=lambda e: e.scores.contradiction)
+            if best_contra.scores.contradiction >= t.contradict:
+                reason = contradiction_problem(claim, best_contra.premise)
+                if reason:
+                    note = reason
     return ClaimVerdict(claim=claim, status=status, best=best, evidence=evidence, note=note)
 
 
@@ -603,7 +680,7 @@ def verify_claim(
         evidence_inputs.append((chunk, context_chunks, source, combined_score, lexical_score))
 
     pairs = [
-        ("\n\n".join(part.embed_text for part in [chunk, *context]), claim)
+        (_focus_premise(chunk, context, claim), claim)
         for chunk, context, _source, _combined, _lexical in evidence_inputs
     ]
     if hasattr(nli, "predict_with_components"):

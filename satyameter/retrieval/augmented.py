@@ -2,9 +2,30 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from satyameter.retrieval.index import Hit
+
+_TOKEN_RE = re.compile(r"[a-z]+|\d+", re.IGNORECASE)
+
+
+def _token_set(text: str) -> set[str]:
+    return {t.lower() for t in _TOKEN_RE.findall(text)}
+
+
+def _overlaps_any(text: str, candidates: list[set[str]], threshold: float = 0.70) -> bool:
+    tokens = _token_set(text)
+    if not tokens:
+        return False
+    for other in candidates:
+        if not other:
+            continue
+        overlap = len(tokens & other) / max(1, min(len(tokens), len(other)))
+        if overlap >= threshold:
+            return True
+    return False
 
 
 class AugmentedSearchIndex:
@@ -18,14 +39,22 @@ class AugmentedSearchIndex:
     def __init__(self, base_index, extra_chunks: list, embed_fn=None):
         self.base_index = base_index
         base_chunks = list(getattr(base_index, "chunks", []))
-        live_titles = {chunk.doc_title.casefold() for chunk in extra_chunks}
-        # When a live page matches a page in the bundled snapshot, use the live
-        # page in the lexical/claim search instead of counting old and new text
-        # as two independent sources.
-        self.chunks = [
-            chunk for chunk in base_chunks
-            if chunk.doc_title.casefold() not in live_titles
-        ]
+        live_by_title: dict[str, list[set[str]]] = {}
+        for chunk in extra_chunks:
+            live_by_title.setdefault(chunk.doc_title.casefold(), []).append(_token_set(chunk.text))
+
+        # Live Wikipedia fetches are capped (e.g. first 24 chunks), whereas bundled
+        # articles often have 100+ chunks. Only suppress bundled chunks that the
+        # live fetch actually overlaps, so deeper sections stay searchable.
+        self._suppressed_ids: set[str] = set()
+        self.chunks = []
+        for chunk in base_chunks:
+            live_tokens = live_by_title.get(chunk.doc_title.casefold())
+            if live_tokens and _overlaps_any(chunk.text, live_tokens):
+                self._suppressed_ids.add(chunk.chunk_id)
+                continue
+            self.chunks.append(chunk)
+
         known_ids = {chunk.chunk_id for chunk in self.chunks}
         self.extra_chunks = [
             chunk for chunk in extra_chunks
@@ -60,10 +89,9 @@ class AugmentedSearchIndex:
         if not self.extra_chunks:
             return self.base_index.search(query, k=k)
 
-        live_titles = {chunk.doc_title.casefold() for chunk in self.extra_chunks}
         base_hits = [
             hit for hit in self.base_index.search(query, k=max(k * 4, k))
-            if hit.chunk.doc_title.casefold() not in live_titles
+            if hit.chunk.chunk_id not in self._suppressed_ids
         ]
         query_vector = np.asarray(self._embed([query]), dtype="float32")
         if query_vector.ndim != 2 or query_vector.shape[0] != 1:

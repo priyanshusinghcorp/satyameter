@@ -6,6 +6,7 @@ import logging
 import re
 import time
 
+from satyameter.local_text import normalize_text
 from satyameter.verification.guards import support_problem
 from satyameter.verification.nli import NLIModel, NLIScores
 
@@ -26,10 +27,12 @@ class KeywordVerifier:
     def predict(self, pairs: list[tuple[str, str]]) -> list[NLIScores]:
         results = []
         for evidence, claim in pairs:
-            terms = set(_WORD_RE.findall(claim.lower())) - _GLUE
-            found = set(_WORD_RE.findall(evidence.lower()))
+            clean_claim = normalize_text(claim)
+            clean_evidence = normalize_text(evidence)
+            terms = set(_WORD_RE.findall(clean_claim.lower())) - _GLUE
+            found = set(_WORD_RE.findall(clean_evidence.lower()))
             coverage = len(terms & found) / len(terms) if terms else 0.0
-            blocked = _NEGATION_RE.search(claim) or support_problem(claim, evidence)
+            blocked = _NEGATION_RE.search(clean_claim) or support_problem(clean_claim, clean_evidence)
             score = coverage if coverage >= 0.85 and not blocked else coverage * 0.5
             results.append(NLIScores(score, 0.0, 1.0 - score))
         return results

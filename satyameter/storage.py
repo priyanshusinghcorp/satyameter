@@ -92,7 +92,8 @@ class SQLiteStore:
                     deberta_neutral REAL,
                     textcnn_entailment REAL,
                     textcnn_contradiction REAL,
-                    textcnn_neutral REAL
+                    textcnn_neutral REAL,
+                    note TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_claims_run_id ON claims(run_id);
@@ -108,6 +109,7 @@ class SQLiteStore:
                 "textcnn_entailment": "REAL",
                 "textcnn_contradiction": "REAL",
                 "textcnn_neutral": "REAL",
+                "note": "TEXT",
             }
             for name, sql_type in claim_migrations.items():
                 if name not in claim_columns:
@@ -200,8 +202,8 @@ class SQLiteStore:
                         run_id, claim, status, entailment, contradiction, neutral,
                         evidence_title, evidence_url, evidence_text,
                         deberta_entailment, deberta_contradiction, deberta_neutral,
-                        textcnn_entailment, textcnn_contradiction, textcnn_neutral
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        textcnn_entailment, textcnn_contradiction, textcnn_neutral, note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         run_id,
                         verdict.claim,
@@ -218,6 +220,7 @@ class SQLiteStore:
                         getattr(getattr(best, "model_scores", {}).get("TextCNN"), "entailment", None) if best else None,
                         getattr(getattr(best, "model_scores", {}).get("TextCNN"), "contradiction", None) if best else None,
                         getattr(getattr(best, "model_scores", {}).get("TextCNN"), "neutral", None) if best else None,
+                        getattr(verdict, "note", "") or None,
                     ),
                 )
         return run_id
