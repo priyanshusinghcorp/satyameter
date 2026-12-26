@@ -163,15 +163,86 @@ def test_augmented_index_keeps_deeper_bundled_chunks_on_partial_live_fetch():
     assert hits[0].chunk.chunk_id == "apollo-94"
 
 
-def test_focus_premise_trims_long_chunk_but_keeps_opening_and_matching_sentence():
+def test_focus_premise_trims_long_chunk_and_adds_subject_only_when_missing():
     filler = [f"Unrelated background detail number {i} fills this long Wikipedia paragraph with noise." for i in range(12)]
-    target = "Mount Everest's summit elevation is 8,848.86 metres above sea level."
     opening = "Mount Everest is Earth's highest mountain above sea level."
-    long_chunk = Chunk("e1", "Mount Everest", "https://x/e", "Height", 0, " ".join([opening, *filler, target]))
-    focused = _focus_premise(long_chunk, [], "What is Mount Everest's elevation in metres?")
-    assert opening in focused
-    assert target in focused
-    assert len(focused.split()) < len(long_chunk.text.split())
+    named_target = "Mount Everest's summit elevation is 8,848.86 metres above sea level."
+    pronoun_target = "Its summit elevation is 8,848.86 metres above sea level."
+
+    chunk_named = Chunk("e1", "Mount Everest", "https://x/e", "Height", 0, " ".join([opening, *filler, named_target]))
+    focused_named = _focus_premise(chunk_named, [], "What is Mount Everest's elevation in metres?")
+    assert named_target in focused_named
+    assert len(focused_named.split()) < len(chunk_named.text.split())
+
+    chunk_pronoun = Chunk("e2", "Mount Everest", "https://x/e", "Height", 0, " ".join([opening, *filler, pronoun_target]))
+    focused_pronoun = _focus_premise(chunk_pronoun, [], "What is Mount Everest's elevation in metres?")
+    assert opening in focused_pronoun
+    assert pronoun_target in focused_pronoun
+
+    unnamed_opening = "As a humanist and writer, he denounced colonial rule across the region."
+    anthem_target = 'His compositions were chosen as national anthems: India\'s "Jana Gana Mana".'
+    chunk_title = Chunk("t1", "Rabindranath Tagore", "https://x/t", "Songs", 0, " ".join([unnamed_opening, *filler, anthem_target]))
+    focused_title = _focus_premise(chunk_title, [], "Rabindranath Tagore wrote Jana Gana Mana.")
+    assert focused_title.startswith("Rabindranath Tagore.")
+    assert anthem_target in focused_title
+
+
+def test_contradiction_guard_requires_at_least_one_key_name():
+    reason = contradiction_problem(
+        "Ashoka promoted non-violence.",
+        "The independence struggle followed a policy of non-violence and civil disobedience.",
+    )
+    assert "Ashoka" in reason
+
+
+def test_decide_lets_consensus_contradiction_catch_wrong_year_but_protects_non_numeric_entailment():
+    # Wrong year trap: 1 ambiguous Nobel mention of 1945 vs 2 discovery passages saying 1928.
+    ambiguous = EvidenceScore(
+        Chunk("c1", "Alexander Fleming", "https://x/1", "Intro", 0,
+              "Alexander Fleming won the 1945 Nobel Prize for the discovery of penicillin."),
+        NLIScores(0.96, 0.01, 0.03),
+        "claim",
+    )
+    contra1 = EvidenceScore(
+        Chunk("c2", "Penicillin", "https://x/2", "Discovery", 0,
+              "Alexander Fleming discovered penicillin in 1928."),
+        NLIScores(0.01, 0.99, 0.0),
+        "claim",
+    )
+    contra2 = EvidenceScore(
+        Chunk("c3", "Penicillin", "https://x/3", "History", 1,
+              "Penicillin was discovered by Fleming in 1928, not later."),
+        NLIScores(0.01, 0.98, 0.01),
+        "claim",
+    )
+    status, _ = decide(
+        [ambiguous, contra1, contra2],
+        Thresholds(),
+        claim="Alexander Fleming discovered penicillin in 1945.",
+    )
+    assert status is Status.CONTRADICTED
+
+    # Non-numeric claim with strong entailment (0.99) vs 2 noisy legend/context contradictions.
+    strong = EvidenceScore(
+        Chunk("a1", "India", "https://x/a1", "Ancient", 0,
+              "Ashoka adopted Buddhism and promoted non-violence."),
+        NLIScores(0.99, 0.0, 0.01),
+        "claim",
+    )
+    noise1 = EvidenceScore(
+        Chunk("a2", "Ashoka", "https://x/a2", "Legend", 1,
+              "A legend claims Ashoka resorted to violence after conversion."),
+        NLIScores(0.0, 0.99, 0.01),
+        "claim",
+    )
+    noise2 = EvidenceScore(
+        Chunk("a3", "Ashoka", "https://x/a3", "Legend", 2,
+              "Ashoka issued an order for violence according to the legend."),
+        NLIScores(0.0, 0.99, 0.01),
+        "claim",
+    )
+    status2, _ = decide([strong, noise1, noise2], Thresholds(), claim="Ashoka promoted non-violence.")
+    assert status2 is Status.SUPPORTED
 
 
 def test_extractive_answer_deduplicates_overlapping_sentences():

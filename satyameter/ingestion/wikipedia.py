@@ -43,7 +43,7 @@ def read_titles(path: Path) -> list[str]:
 
 
 def _get_with_retry(session: requests.Session, params: dict) -> requests.Response:
-    """GET with exponential backoff on 429 / 5xx, honouring Retry-After."""
+    """GET with exponential backoff on 429 / 5xx, honoring Retry-After."""
     delay = 5.0
     for _ in range(MAX_RETRIES):
         response = session.get(

@@ -341,50 +341,86 @@ def _adjacent_context(index, primary: Chunk, claim: str, max_neighbors: int = 1)
     return sorted(selected, key=lambda chunk: chunk.chunk_index)
 
 
-def _focus_premise(chunk: Chunk, context_chunks: list[Chunk], claim: str) -> str:
-    """Keep NLI premises concise on long Wikipedia chunks while preserving context.
+def _best_window(part: Chunk, claim: str) -> str:
+    """Pick the tightest 1-2 sentence window in a chunk matching the claim.
 
-    MNLI cross-encoders were trained on short premises and often emit spurious
-    contradictions on long multi-topic paragraphs. For chunks over ~100 words,
-    keep the opening sentence plus the sentences with the strongest term match
-    (in original order), keeping the full text untouched for display.
+    MNLI cross-encoders (like DeBERTa-v3-base) were trained on short 1-2 sentence
+    premises. On 100-150 word paragraphs, even a near-verbatim match can drop from
+    entailment=0.99 to neutral=1.00. Keeping the best sentence (plus the opening
+    sentence or previous sentence when needed for coreference) fixes that.
     """
     from satyameter.local_text import split_sentences
 
-    def _trim(part: Chunk) -> str:
-        words = part.text.split()
-        if len(words) <= 100:
-            return part.embed_text
-        sentences = split_sentences(part.text)
-        if len(sentences) <= 4:
-            return part.embed_text
-        query = set(_query_terms(claim))
-        expanded = set(query)
-        for term in tuple(query):
-            expanded.update(TERM_ALIASES.get(term, ()))
-        date_constraint = _claim_date(claim)
-        if date_constraint:
-            expanded.update(t for t in date_constraint if t)
+    sentences = split_sentences(part.text)
+    if len(sentences) <= 1:
+        return part.text
 
-        scored = []
-        for idx, sentence in enumerate(sentences):
-            if idx == 0:
-                continue  # always keep opening sentence for subject/topic context
-            sent_tokens = _tokens(sentence)
-            overlap = len(sent_tokens & expanded)
-            date_bonus = (
-                2.0 * _date_match_score(date_constraint, sentence)
-                if date_constraint else 0.0
-            )
-            scored.append((overlap + date_bonus, idx))
-        scored.sort(key=lambda item: (-item[0], item[1]))
-        keep = {0}
-        for _score, idx in scored[:3]:
-            keep.add(idx)
-        chosen = " ".join(sentences[idx] for idx in sorted(keep))
-        return f"{part.doc_title} ({part.section}): {chosen}"
+    query = set(_query_terms(claim))
+    expanded = set(query)
+    for term in tuple(query):
+        expanded.update(TERM_ALIASES.get(term, ()))
+    date_constraint = _claim_date(claim)
+    if date_constraint:
+        expanded.update(t for t in date_constraint if t)
 
-    return "\n\n".join(_trim(part) for part in [chunk, *context_chunks])
+    title_tokens = _tokens(part.doc_title) - STOPWORDS
+    scored = []
+    for idx, sentence in enumerate(sentences):
+        sent_tokens = _tokens(sentence)
+        exact_matches = sent_tokens & query
+        # Predicate/fact terms (numbers, verbs, objects) carry more signal than
+        # the article's own title, which repeats across the whole page.
+        exact_score = sum(
+            2.0 if tok.isdigit() else (0.5 if tok in title_tokens else 1.5)
+            for tok in exact_matches
+        )
+        alias_hits = len((sent_tokens & expanded) - query)
+        date_bonus = (
+            2.5 * _date_match_score(date_constraint, sentence)
+            if date_constraint else 0.0
+        )
+        score = exact_score + alias_hits * 0.8 + date_bonus
+        scored.append((score, len(exact_matches), idx))
+    scored.sort(key=lambda item: (-item[0], item[2]))
+    best_score, _, best_idx = scored[0]
+
+    # If the chunk has no keyword match at all (e.g. a pure paraphrase), keep
+    # the first two sentences instead of picking a random sentence.
+    if best_score <= 0:
+        return " ".join(sentences[:2])
+
+    keep = {best_idx}
+    chosen_text = sentences[best_idx]
+    has_pronoun_lead = bool(re.match(
+        r"^(?:he|she|it|its|they|their|his|her|this|that|these|those)\b",
+        chosen_text.strip(),
+        re.IGNORECASE,
+    ))
+    needs_subject = has_pronoun_lead or (
+        bool(title_tokens) and not (_tokens(chosen_text) & title_tokens)
+    )
+    if needs_subject and best_idx != 0:
+        # Opening sentence normally introduces the subject (e.g. "Mount Everest...").
+        if title_tokens and (_tokens(sentences[0]) & title_tokens):
+            keep.add(0)
+        else:
+            # Neither sentence names the article's subject, so add the title as context.
+            return f"{part.doc_title}. {chosen_text}"
+    elif len(sentences) > 1 and len(chosen_text.split()) < 16:
+        # Very short sentences sometimes split a fact with the neighbor.
+        second_idx = scored[1][2]
+        if abs(second_idx - best_idx) == 1:
+            keep.add(second_idx)
+    window = " ".join(sentences[idx] for idx in sorted(keep))
+    if title_tokens and not (_tokens(window) & title_tokens):
+        return f"{part.doc_title}. {window}"
+    return window
+
+
+def _focus_premise(chunk: Chunk, context_chunks: list[Chunk], claim: str) -> str:
+    """Build a short, natural premise for NLI without altering stored chunk text."""
+    parts = [_best_window(part, claim) for part in [chunk, *context_chunks]]
+    return "\n\n".join(part for part in parts if part)
 
 
 class Status(str, Enum):
@@ -492,17 +528,30 @@ def decide(
         if not (claim and support_problem(claim, e.premise))
     ]
     supporting = [e for e in support_ok if e.scores.entailment >= t.entail]
+    contradicting = [
+        e for e in evidence
+        if e.scores.contradiction >= t.contradict
+        and not (claim and contradiction_problem(claim, e.premise))
+    ]
+    # A wrong year/number claim (e.g. Nobel Prize year 1945 vs discovery year 1928)
+    # can trick NLI into one high entailment while multiple passages contradict it.
+    # Otherwise, trust a strong entailment over isolated noisy contradictions.
+    if claim and contradicting and supporting:
+        has_number = bool(re.search(r"\d{2,}", claim))
+        min_contra = 2 if has_number else 3
+        best_sup_score = max(e.scores.entailment for e in supporting)
+        strong_entail = best_sup_score >= 0.90
+        # Only let contradictions override strong entailment when there's a number
+        # or overwhelming consensus (at least 3x as many contradicting passages).
+        if len(contradicting) >= min_contra and len(contradicting) >= 2 * len(supporting):
+            if has_number or not strong_entail or len(contradicting) >= 3 * len(supporting):
+                return Status.CONTRADICTED, max(contradicting, key=lambda e: e.scores.contradiction)
     if supporting:
         return Status.SUPPORTED, max(supporting, key=lambda e: e.scores.entailment)
 
     # A chunk whose entailment was disqualified (e.g. wrong year) should not
     # suppress a legitimate contradiction from another passage.
     best_valid_entail = max(support_ok, key=lambda e: e.scores.entailment) if support_ok else None
-    contradicting = [
-        e for e in evidence
-        if e.scores.contradiction >= t.contradict
-        and not (claim and contradiction_problem(claim, e.premise))
-    ]
     if contradicting and (
         best_valid_entail is None or best_valid_entail.scores.entailment <= t.entail_ceiling
     ):
@@ -673,7 +722,7 @@ def verify_claim(
 
     evidence_inputs = []
     for chunk, source, combined_score, lexical_score in selected:
-        # Score this chunk on its own plus one compact neighbouring context when
+        # Score this chunk on its own plus one compact neighboring context when
         # useful. Nearby chunks are also scored independently, so a precise fact
         # cannot disappear inside the combined context window.
         context_chunks = _adjacent_context(index, chunk, claim)

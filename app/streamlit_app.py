@@ -46,7 +46,7 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 MAX_USER_SOURCE_CHARS = 20_000
 
-# Keep the layout simple and let Streamlit colours come from config.toml.
+# Keep the layout simple and let Streamlit colors come from config.toml.
 st.markdown(
     """
     <style>
@@ -692,21 +692,50 @@ if "answer" in st.session_state:
         banner = {"SUPPORTED": st.success, "CONFLICTS_WITH_SOURCES": st.error,
                   "PARTLY_SUPPORTED": st.warning}.get(code, st.info)
         banner(f"**{code.replace('_', ' ').title()}.** {message}")
+        total_claims = len(result.verdicts)
+        supported_count = sum(v.status is Status.SUPPORTED for v in result.verdicts)
+        contradicted_count = sum(v.status is Status.CONTRADICTED for v in result.verdicts)
+        decidable_count = supported_count + contradicted_count
         if result.is_ensemble:
             score_cols = st.columns(3)
             score_cols[0].metric("Combined 50/50 score", percent(result.faithfulness))
             score_cols[1].metric("RAG / DeBERTa support", percent(result.deberta_support_rate))
             score_cols[2].metric("TextCNN support", percent(result.textcnn_support_rate))
             detail_cols = st.columns(3)
-            detail_cols[0].metric("Contradicted claims", percent(result.contradiction_rate))
-            detail_cols[1].metric("Decidable claims", percent(result.coverage))
-            detail_cols[2].metric("Total claims", len(result.verdicts))
+            detail_cols[0].metric(
+                "Contradicted claims",
+                percent(result.contradiction_rate),
+                f"{contradicted_count} of {total_claims}" if total_claims else None,
+                delta_color="off",
+            )
+            detail_cols[1].metric(
+                "Decidable claims",
+                percent(result.coverage),
+                f"{decidable_count} of {total_claims}" if total_claims else None,
+                delta_color="off",
+            )
+            detail_cols[2].metric("Total claims", total_claims)
         else:
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Evidence-grounded support rate", percent(result.faithfulness))
-            m2.metric("Contradicted claims", percent(result.contradiction_rate))
-            m3.metric("Decidable claims", percent(result.coverage))
-            m4.metric("Total claims", len(result.verdicts))
+            m1.metric(
+                "Evidence-grounded support rate",
+                percent(result.faithfulness),
+                f"{supported_count} of {total_claims}" if total_claims else None,
+                delta_color="off",
+            )
+            m2.metric(
+                "Contradicted claims",
+                percent(result.contradiction_rate),
+                f"{contradicted_count} of {total_claims}" if total_claims else None,
+                delta_color="off",
+            )
+            m3.metric(
+                "Decidable claims",
+                percent(result.coverage),
+                f"{decidable_count} of {total_claims}" if total_claims else None,
+                delta_color="off",
+            )
+            m4.metric("Total claims", total_claims)
 
         if result.faithfulness is not None:
             score_text = (

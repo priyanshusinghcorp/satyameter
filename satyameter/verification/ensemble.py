@@ -27,7 +27,7 @@ class EnsembleNLI:
             raise ValueError("At least one ensemble weight must be greater than zero.")
 
         # Scale first so even very large but finite input values are safe to
-        # normalise. The .env values do not need to add up to exactly one.
+        # normalize. The .env values do not need to add up to exactly one.
         scaled = (weights[0] / scale, weights[1] / scale)
         total = sum(scaled)
         self.deberta_weight = scaled[0] / total

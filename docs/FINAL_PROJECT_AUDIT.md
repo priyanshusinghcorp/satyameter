@@ -44,6 +44,6 @@ The MNLI comparison JSON is a standalone model benchmark snapshot, not a Satyame
 - The stored snapshot contains 59 English Wikipedia articles; live mode adds only a small query-specific selection of English Wikipedia pages.
 - Optional user source text is temporary for one run and is not independently authenticated.
 - `NOT_FOUND` is lack of evidence in the current retrieved material, not proof of a false claim.
-- The Streamlit run limit is per browser session and is not a complete abuse-prevention system. Use provider-side API usage controls.
+- There is no built-in per-account quota in the Streamlit app. Use provider-side API usage controls.
 - Streamlit Community Cloud local SQLite storage may reset.
-- No project-wide software licence has been selected in this bundle. The Wikipedia corpus retains its upstream attribution and share-alike obligations.
+- No project-wide software license has been selected in this bundle. The Wikipedia corpus retains its upstream attribution and share-alike obligations.

@@ -11,7 +11,7 @@ from functools import lru_cache
 
 
 def overall_verdict(verification) -> tuple[str, str]:
-    """Summarise claim results. 'Not found' is never reported as false."""
+    """Summarize claim results. 'Not found' is never reported as false."""
     statuses = [v.status.value for v in verification.verdicts] if verification else []
     if not statuses:
         return "NOTHING_TO_CHECK", "No factual claims were found in this answer."

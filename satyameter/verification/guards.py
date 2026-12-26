@@ -22,6 +22,7 @@ _IGNORE = {
     "is", "are", "was", "were", "be", "been", "being", "has", "have", "had", "as", "after",
     "before", "during", "when", "where", "who", "what", "which", "there", "also", "however",
     "not", "no", "never", "than", "then", "into", "about", "over", "under", "between",
+    "non", "sub", "pre", "post", "semi", "multi",
 }
 _COMMON_STARTERS = {
     "humans", "people", "scientists", "researchers", "splitting", "water",
@@ -154,7 +155,7 @@ def contradiction_problem(claim: str, evidence_text: str) -> str:
 
     Real contradictions share the subject/predicate (e.g. same person or topic,
     different year/number/object). Long Wikipedia chunks often trigger high
-    contradiction scores simply because they discuss a different event.
+    contradiction scores simply because they discuss a different event or person.
     """
     claim_words = _words(claim)
     content = _content_words(claim_words)
@@ -165,7 +166,29 @@ def contradiction_problem(claim: str, evidence_text: str) -> str:
         _normalize_number(w) if _is_number(w) else w.lower()
         for w in _words(evidence_text)
     }
+    # If the claim names a specific person/entity (e.g. "Ashoka" or "Fleming"),
+    # a passage that does not even mention one of those names is about someone else.
+    names = [
+        w for idx, w in enumerate(claim_words)
+        if w[0].isupper()
+        and w.lower() not in _IGNORE
+        and len(w) > 1
+        and not (
+            idx == 0
+            and w.lower() in _COMMON_STARTERS
+            and (len(claim_words) == 1 or not claim_words[1][0].isupper())
+        )
+    ]
     matched = sum(_same_word(w, evidence) for w in content)
-    if matched / len(content) < 0.35:
+    ratio = matched / len(content)
+    # If a claim names a specific entity (e.g. "Ashoka" or "Marie Curie") and the
+    # passage does not mention it, require stronger overlap on the remaining words
+    # (so "Alexander Fleming discovered penicillin" still contradicts "Marie Curie
+    # discovered penicillin", while an unrelated article about non-violence cannot
+    # contradict a claim about Ashoka).
+    if names and not any(_same_word(w.lower(), evidence) for w in names):
+        if ratio < 0.50:
+            return "The passage does not mention " + ", ".join(names) + "."
+    if ratio < 0.35:
         return "The passage does not cover enough of the claim's subject to confirm a contradiction."
     return ""
